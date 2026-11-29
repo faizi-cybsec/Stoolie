@@ -51,7 +51,6 @@ PHONE_PATTERNS = [
 ]
 
 # ---------------------------------------------------------------- card / IDs
-CARD_RE = re.compile(r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])")
 CNIC_RE = re.compile(r"(?<![\d-])\d{5}-\d{7}-\d(?![\d-])")
 
 
@@ -99,6 +98,47 @@ def is_card_number(candidate: str) -> str | None:
     if brand and luhn_ok(digits):
         return brand
     return None
+
+
+# Digit groups separated by spaces or hyphens: a card may be followed by a CVV or other numbers.
+DIGIT_RUN_RE = re.compile(r"(?<![\d-])(?<!\d\.)\d+(?:[ -]\d+)*(?![\d-])")
+# Dots are only accepted in the printed card layouts, so decimals and versions are not matched.
+DOTTED_CARD_RE = re.compile(r"(?<![\d.])(?:\d{4}(?:\.\d{4}){3}(?:\.\d{3})?|\d{4}\.\d{6}\.\d{5})(?!\.?\d)")
+CARD_LAYOUTS = {(4, 4, 4, 4, 3), (4, 4, 4, 4), (4, 6, 5)}
+CVV_RE = re.compile(r"[ .\-,;/|]{1,3}(\d{3,4})(?![\d./-])")
+
+
+def find_cards(line: str) -> list[tuple[int, int, str]]:
+    """Return ``(start, end, brand)`` for every card number on the line."""
+    found: list[tuple[int, int, str]] = []
+    for run in DIGIT_RUN_RE.finditer(line):
+        groups = [(run.start() + m.start(), run.start() + m.end()) for m in re.finditer(r"\d+", run.group())]
+        i = 0
+        while i < len(groups):
+            options: list[tuple[bool, int, int, str]] = []  # (printed layout, digits, last group, brand)
+            sizes: tuple[int, ...] = ()
+            for j in range(i, len(groups)):
+                sizes += (groups[j][1] - groups[j][0],)
+                total = sum(sizes)
+                if total > 19:
+                    break
+                layout = sizes in CARD_LAYOUTS or (len(sizes) == 1 and total >= 13)
+                # Unusual spacing is only trusted when it makes up the whole run.
+                if not layout and not (i == 0 and j == len(groups) - 1):
+                    continue
+                if brand := is_card_number(line[groups[i][0] : groups[j][1]]):
+                    options.append((layout, total, j, brand))
+            if not options:
+                i += 1
+                continue
+            # Prefer 16 digits over 19, so a trailing CVV is not read as part of the number.
+            _, _, j, brand = min(options, key=lambda o: (not o[0], o[1] != 16, -o[1]))
+            found.append((groups[i][0], groups[j][1], brand))
+            i = j + 1
+    for m in DOTTED_CARD_RE.finditer(line):
+        if brand := is_card_number(m.group()):
+            found.append((m.start(), m.end(), brand))
+    return sorted(found)
 
 
 # --------------------------------------------------------------------- IBAN
