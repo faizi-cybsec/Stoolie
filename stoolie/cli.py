@@ -16,6 +16,7 @@ from . import __version__
 from .models import SEVERITIES, SEVERITY_RANK
 from .report import TAGLINE, render
 from .scanner import MAX_FILE_BYTES, scan
+from .theme import resolve_color
 
 GITHUB_RE = re.compile(r"^https://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 DEFAULT_MAX_REPO_MB = 100
@@ -48,6 +49,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit with code 1 if any finding is at or above this severity (critical|high|medium|low)",
     )
     s.add_argument("--no-color", action="store_true", help="disable ANSI colours in terminal output")
+    s.add_argument("--ascii", action="store_true", help="draw terminal output with plain ASCII characters only")
+    s.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="terminal report: list every finding instead of a few examples per rule",
+    )
     s.add_argument(
         "--max-repo-mb",
         type=int,
@@ -207,8 +215,8 @@ def main(argv: list[str] | None = None) -> int:
             _rmtree(tmp)
 
     to_file = bool(args.output)
-    use_color = not args.no_color and not to_file and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-    text = render(result, args.format, color=use_color)
+    use_color = not to_file and resolve_color(sys.stdout, no_color_flag=args.no_color)
+    text = render(result, args.format, color=use_color, verbose=args.verbose, ascii_only=args.ascii)
     if to_file:
         try:
             Path(args.output).write_text(text, encoding="utf-8")
