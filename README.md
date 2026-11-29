@@ -4,6 +4,7 @@
 ![License](https://img.shields.io/github/license/faizi-cybsec/Stoolie)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen)
+[![RepoGrade](https://www.repo-grade.com/api/badge/faizi-cybsec/stoolie)](https://www.repo-grade.com/report/faizi-cybsec/stoolie)
 
 > **Your code is informing on your users. Read its statement first.**
 
