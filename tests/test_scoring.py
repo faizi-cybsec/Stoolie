@@ -3,8 +3,8 @@ from stoolie.models import Finding
 from stoolie.scoring import DEDUCTIONS, compute_score, grade_for
 
 
-def fnd(sev: str) -> Finding:
-    return Finding("X", "t", "pii", sev, "high", "a.py", 1, "s", "why", "fix")
+def fnd(sev: str, rule: str | None = None) -> Finding:
+    return Finding(rule or f"X-{sev}", "t", "pii", sev, "high", "a.py", 1, "s", "why", "fix")
 
 
 def test_deduction_weights():
@@ -18,7 +18,11 @@ def test_deduction_weights():
 
 
 def test_score_floors_at_zero():
-    assert compute_score([fnd("critical")] * 20) == 0
+    assert compute_score([fnd("critical", f"R{i}") for i in range(20)]) == 0
+
+
+def test_each_rule_is_capped():
+    assert compute_score([fnd("critical")] * 20) == 100 - 3 * 15
 
 
 def test_score_deduplicates_identical_fingerprints_only():
@@ -29,9 +33,20 @@ def test_score_deduplicates_identical_fingerprints_only():
     assert compute_score([a1, b1]) == 84
 
 
-@pytest.mark.parametrize("score,grade", [
-    (100, "A"), (90, "A"), (89, "B"), (75, "B"), (74, "C"), (60, "C"),
-    (59, "D"), (40, "D"), (39, "F"), (0, "F"),
-])
+@pytest.mark.parametrize(
+    "score,grade",
+    [
+        (100, "A"),
+        (90, "A"),
+        (89, "B"),
+        (75, "B"),
+        (74, "C"),
+        (60, "C"),
+        (59, "D"),
+        (40, "D"),
+        (39, "F"),
+        (0, "F"),
+    ],
+)
 def test_grade_boundaries(score, grade):
     assert grade_for(score) == grade
