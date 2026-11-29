@@ -76,7 +76,7 @@ def _dir_size_bytes(path: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     try:  # unicode-safe output on Windows consoles
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
     except (AttributeError, ValueError):
         pass
     args = build_parser().parse_args(argv)

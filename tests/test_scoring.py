@@ -1,5 +1,4 @@
 import pytest
-
 from stoolie.models import Finding
 from stoolie.scoring import DEDUCTIONS, compute_score, grade_for
 

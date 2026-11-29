@@ -150,7 +150,7 @@ def _make(rule: str, file: str, line: int, text: str, *, severity: str, confiden
           fix: str | None = None, start: int = 0, category: str | None = None) -> Finding:
     meta = CATALOG.get(rule, ("", category or "pii", "", ""))
     snippet = _snip(text, start)
-    fp = hashlib.sha256(f"{rule}|{file}|{line}|{snippet}".encode("utf-8")).hexdigest()[:16]
+    fp = hashlib.sha256(f"{rule}|{file}|{line}|{snippet}".encode()).hexdigest()[:16]
     return Finding(
         rule_id=rule, title=title or meta[0], category=category or meta[1],
         severity=severity, confidence=confidence, file=file, line=line,
@@ -248,28 +248,28 @@ def detect_pii(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
                     }))
                     gps_hit = True
             if not gps_hit:
-                m = P.GPS_KEYED_RE.search(line)
-                if m and P.gps_in_range(m.group(1), m.group(2)):
-                    redactions.append((m.start(1), m.end(1), _mask_digits(m.group(1))))
-                    redactions.append((m.start(2), m.end(2), _mask_digits(m.group(2))))
-                    pending.append(("PII-GPS", m.start(), {
+                mk = P.GPS_KEYED_RE.search(line)
+                if mk and P.gps_in_range(mk.group(1), mk.group(2)):
+                    redactions.append((mk.start(1), mk.end(1), _mask_digits(mk.group(1))))
+                    redactions.append((mk.start(2), mk.end(2), _mask_digits(mk.group(2))))
+                    pending.append(("PII-GPS", mk.start(), {
                         "severity": "medium", "confidence": "medium",
                         "data_category": "Location",
                     }))
-            m = P.DOB_RE.search(line)
-            if m:
-                redactions.append((m.start(1), m.end(1), _mask_digits(m.group(1))))
-                pending.append(("PII-DOB", m.start(), {
+            md = P.DOB_RE.search(line)
+            if md:
+                redactions.append((md.start(1), md.end(1), _mask_digits(md.group(1))))
+                pending.append(("PII-DOB", md.start(), {
                     "severity": "medium", "confidence": "medium",
                     "data_category": "Contact data",
                 }))
             else:
-                m = P.DOB_CALL_RE.search(line)
-                if m:
-                    end_paren = line.find(")", m.start(1))
-                    end_idx = end_paren if end_paren != -1 else m.end(1)
-                    redactions.append((m.start(1), end_idx, _mask_digits(line[m.start(1):end_idx])))
-                    pending.append(("PII-DOB", m.start(), {
+                md = P.DOB_CALL_RE.search(line)
+                if md:
+                    end_paren = line.find(")", md.start(1))
+                    end_idx = end_paren if end_paren != -1 else md.end(1)
+                    redactions.append((md.start(1), end_idx, _mask_digits(line[md.start(1):end_idx])))
+                    pending.append(("PII-DOB", md.start(), {
                         "severity": "medium", "confidence": "medium",
                         "data_category": "Contact data",
                     }))

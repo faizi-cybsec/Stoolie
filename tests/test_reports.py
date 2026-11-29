@@ -3,7 +3,6 @@ import re
 from pathlib import Path
 
 import pytest
-
 from stoolie.models import Finding
 from stoolie.report import render, render_html, render_json, render_terminal
 from stoolie.scanner import scan

@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 
 import pytest
-
 from stoolie import patterns as P
 from stoolie.detectors import analyze_file
 from stoolie.inventory import build_inventory, build_third_parties, load_signatures

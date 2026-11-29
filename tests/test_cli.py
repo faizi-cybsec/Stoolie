@@ -4,7 +4,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
 from stoolie import cli
 from stoolie.cli import main
 

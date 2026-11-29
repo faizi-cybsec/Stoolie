@@ -1,5 +1,10 @@
 # Stoolie
 
+![CI](https://github.com/faizi-cybsec/Stoolie/actions/workflows/ci.yml/badge.svg)
+![License](https://img.shields.io/github/license/faizi-cybsec/Stoolie)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen)
+
 > **Your code is informing on your users. Read its statement first.**
 
 Stoolie is a **privacy scanner for code repositories**. Security scanners such as Semgrep and Gitleaks
@@ -7,6 +12,8 @@ look for vulnerabilities and leaked secrets. Stoolie asks a different question: 
 this code touch, collect, store, log, and send to third parties?* Point it at a folder or a GitHub repo
 and it prints a **Privacy Grade**, a data inventory, a list of third parties your code talks to, and
 concrete fixes. It is pure Python standard library, works offline, and never runs the code it scans.
+
+![Stoolie scanning the deliberately leaky sample app: Privacy Grade F, with a Luhn-valid card number, a CNIC, trackers and an unencrypted data flow found](docs/scan-report.png)
 
 ## Privacy Grade
 
