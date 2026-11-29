@@ -221,23 +221,24 @@ def scan_pii_line(raw: str) -> tuple[str, list[tuple[str, int, dict]]]:
     redactions: list[tuple[int, int, str]] = []
     pending: list[tuple[str, int, dict]] = []
 
-    for m in P.CARD_RE.finditer(line):
-        brand = P.is_card_number(m.group())
-        if brand:
-            redactions.append((m.start(), m.end(), _mask(m.group())))
-            pending.append(
-                (
-                    "PII-CARD",
-                    m.start(),
-                    {
-                        "severity": "critical",
-                        "confidence": "high",
-                        "data_category": "Financial data",
-                        "title": f"{brand} card number (Luhn-valid)",
-                    },
-                )
+    for start, end, brand in P.find_cards(line):
+        redactions.append((start, end, _mask(line[start:end])))
+        pending.append(
+            (
+                "PII-CARD",
+                start,
+                {
+                    "severity": "critical",
+                    "confidence": "high",
+                    "data_category": "Financial data",
+                    "title": f"{brand} card number (Luhn-valid)",
+                },
             )
-            used.append(m.span())
+        )
+        used.append((start, end))
+        if cvv := P.CVV_RE.match(line, end):  # mask a security code written after the number
+            redactions.append((*cvv.span(1), "*" * len(cvv.group(1))))
+            used.append(cvv.span(1))
     for m in P.CNIC_RE.finditer(line):
         redactions.append((m.start(), m.end(), _mask(m.group(), 1)))
         pending.append(
@@ -883,6 +884,11 @@ SENSITIVE_WORDS = {
     "dob",
     "card",
     "cards",
+    "pwd",
+    "mobile",
+    "apikey",
+    "apikeys",
+    "sessionid",
     "username",
     "userid",
     "userdata",
@@ -910,11 +916,16 @@ SENSITIVE_SUFFIXES = (
     "address",
     "secret",
     "profile",
+    "pwd",
+    "apikey",
+    "sessionid",
 )
+# "isMobile" or "hasToken" is a true/false flag, not the data itself.
+FLAG_WORDS = {"is", "has"}
 NOT_SENSITIVE_WORDS = {"userspace", "userland", "microphone", "headphone", "earphone"}
 # "user_count" or "cardTotal" describe a number, not the data itself.
 AGGREGATE_WORDS = {"count", "counts", "total", "length", "len", "size"}
-STRONG_LOG_RE = re.compile(r"(?i)password|passwd|token|secret|ssn|cnic|credit|card")
+STRONG_LOG_RE = re.compile(r"(?i)password|passwd|pwd|token|secret|api_?key|session_?id|ssn|cnic|credit|card")
 
 
 def _is_sensitive_word(word: str) -> bool:
@@ -931,7 +942,11 @@ def _sensitive_identifier(code: str) -> str | None:
     """Return the first identifier with a sensitive word or lowercase compound."""
     for m in IDENT_RE.finditer(code):
         words = [w.lower() for w in WORD_RE.findall(m.group())]
-        if words and words[-1] not in AGGREGATE_WORDS and any(map(_is_sensitive_word, words)):
+        if not words or words[-1] in AGGREGATE_WORDS or words[0] in FLAG_WORDS:
+            continue
+        # Adjacent pairs catch "api_key" and "sessionId".
+        pairs = [a + b for a, b in zip(words, words[1:], strict=False)]
+        if any(map(_is_sensitive_word, words + pairs)):
             return m.group()
     return None
 
