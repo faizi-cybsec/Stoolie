@@ -1,4 +1,5 @@
 """Signature loading, the Data Inventory, and Third-Party Sharing extraction."""
+
 from __future__ import annotations
 
 import json
