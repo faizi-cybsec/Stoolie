@@ -78,6 +78,16 @@ Run the test suite before submitting your changes:
 pytest
 ```
 
+Run the same lint, format and type checks as CI:
+
+```bash
+ruff check .
+ruff format --check .
+mypy stoolie/
+```
+
+If the format check fails, run `ruff format .` and commit the result.
+
 You can also test the sample application:
 
 ```bash
