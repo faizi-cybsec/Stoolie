@@ -43,13 +43,15 @@ stoolie scan .                                        # scan a local folder
 stoolie scan https://github.com/user/repo             # clone to a temp folder, scan, clean up
 stoolie scan . --format html --output report.html     # shareable report (or --format json)
 stoolie scan . --fail-on high                         # exit code 1 if anything is high or worse (CI)
+stoolie scan . --verbose                             # list every finding, not just examples per rule
+stoolie scan . --ascii                               # plain ASCII drawing for legacy consoles
 ```
 
 Exit codes: `0` ok, `1` `--fail-on` triggered, `2` usage or input error, or `--fail-on` used when no file
 was scanned. Scanning a GitHub URL needs `git` 2.26 or newer; cloning is the only network activity.
 
 Optional environment variables (Stoolie does not read `.env` files): `STOOLIE_MAX_REPO_MB` sets the
-default for `--max-repo-mb` (100; `0` disables the limit), and `NO_COLOR` turns off terminal colours.
+default for `--max-repo-mb` (100; `0` disables the limit), `NO_COLOR` turns off terminal colours and `FORCE_COLOR=1` keeps them in CI logs (`--no-color` wins over both).
 
 Files over 1 MB are not downloaded. `--max-repo-mb` limits the total size of the downloaded data and is
 checked before files are written to disk; it does not cap the download itself.
