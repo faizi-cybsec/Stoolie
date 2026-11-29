@@ -19,7 +19,9 @@ concrete fixes. It is pure Python standard library, works offline, and never run
 ## Privacy Grade
 
 The score starts at **100** and drops for every finding: **critical -15, high -8, medium -4, low -1**
-(minimum 0). Grades: **A** 90+, **B** 75+, **C** 60+, **D** 40+, **F** below 40.
+(minimum 0). Each rule counts at most **3 times**, so one repeated problem cannot zero the score.
+Grades: **A** 90+, **B** 75+, **C** 60+, **D** 40+, **F** below 40. If no file was scanned, the grade is
+**N/A** (`score` is `null` in JSON).
 
 This is a simple heuristic to compare scans of the same project over time. It is **not** a
 certification and not a legal assessment.
@@ -43,15 +45,19 @@ stoolie scan . --format html --output report.html     # shareable report (or --f
 stoolie scan . --fail-on high                         # exit code 1 if anything is high or worse (CI)
 ```
 
-Exit codes: `0` ok, `1` `--fail-on` triggered, `2` usage or input error. Scanning a GitHub URL needs `git`;
-that clone is the only network call Stoolie ever makes.
+Exit codes: `0` ok, `1` `--fail-on` triggered, `2` usage or input error, or `--fail-on` used when no file
+was scanned. Scanning a GitHub URL needs `git` 2.26 or newer; cloning is the only network activity.
+
+Files over 1 MB are not downloaded. `--max-repo-mb` limits the total size of the downloaded data and is
+checked before files are written to disk; it does not cap the download itself.
 
 ## What it detects
 
 1. **Personal data in code**: email addresses (personal domains rated higher), phone numbers (international and
    Pakistani `03XX-XXXXXXX`), card numbers (must pass the Luhn check *and* match a real card network, so random
    digits are ignored), Pakistani CNIC `#####-#######-#`, hardcoded IP addresses, GPS coordinates, IBANs
-   (checksum verified), and dates of birth in sample data. Card, CNIC and IBAN values are **masked in reports**.
+   (checksum verified), and dates of birth in sample data. Values Stoolie detects are **masked in every report snippet**; anything it does not recognise is shown as written. Documentation and
+   text files are scanned too. Third-party domain names (which can be IP addresses) are shown as written.
 2. **Trackers and analytics**: Google Analytics, Google Tag Manager, Meta Pixel, Mixpanel, Amplitude, Hotjar,
    Microsoft Clarity, FullStory, Sentry, Segment, PostHog, Intercom, Crisp, Firebase Analytics, TikTok Pixel,
    LinkedIn Insight Tag. Session-replay tools (Hotjar, Clarity, FullStory) are rated **high**.
@@ -98,7 +104,7 @@ Expect a low grade, all 5 inventory categories filled, and `collect.shadyads.io`
 - **Terminal** (default): header, Privacy Grade, Data Inventory (Contact data, Financial data, Location,
   Device & identifiers, Behavioural/analytics), Third-Party Sharing, then findings grouped by severity.
 - **HTML**: one self-contained dark-theme file with collapsible severity groups. No external assets.
-- **JSON**: top-level keys `metadata` (tool, version, target, scanned_at, files_scanned, duration_seconds),
+- **JSON**: top-level keys `metadata` (tool, version, target, scanned_at, files_scanned, files_ignored, findings_suppressed, duration_seconds),
   `score`, `grade`, `severity_counts`, `inventory`, `third_parties` (domain, service, company, count, files,
   insecure) and `findings` (rule_id, title, category, severity, confidence, file, line, snippet,
   explanation, recommendation, data_category). Easy for other tools to ingest.
@@ -114,14 +120,26 @@ tests/
 docs/old/*
 ```
 
-Silence one line with an inline comment (any comment style works):
+Silence one line with a comment, for every rule or only the ones you list:
 
 ```python
 TEST_CARD = "4242 4242 4242 4242"  # stoolie: ignore
+TEST_CARD = "4242 4242 4242 4242"  # stoolie: ignore[PII-CARD]
 ```
 
-Always skipped: `.git`, `node_modules`, `venv`, `__pycache__`, binary files, files over 1 MB, minified files
-and common lockfiles.
+The marker must be in a comment; text inside a string does not count. Reports show how many paths and
+findings were hidden.
+
+Local scans honour `.stoolieignore` and comments. **GitHub URL scans disregard them by default**, so a
+repository cannot hide its own findings. Override with `--use-ignore` or `--no-ignore`.
+
+Always skipped: version control, dependency, cache and editor folders (such as `.git`, `node_modules`,
+`venv`, `__pycache__`, `.vscode`), `build` and `dist` (reported in the scan notes), binary files, files over
+1 MB, minified files and common lockfiles. UTF-16 files with a byte order mark are scanned. Only the first
+4000 characters of a line are scanned, and the scan is marked incomplete when a line is longer.
+
+This repository's own `.stoolieignore` excludes `tests/`, `samples/`, `stoolie/data/` and
+`stoolie/detectors.py`, so its self-scan grade does not cover those paths.
 
 ## Project structure
 
