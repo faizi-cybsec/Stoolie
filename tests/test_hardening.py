@@ -137,3 +137,40 @@ def test_clone_skips_large_files_and_enforces_limit(tmp_path):
     assert not (dest / "big.bin").exists()
     with pytest.raises(cli.RepoTooLarge):
         cli._clone(src.as_uri(), str(tmp_path / "limited"), max_bytes=1)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'a = "33.684400, 73.047900"; b = {"lat": 31.520400, "lng": 74.358700}',
+        'b = {"lat": 31.520400, "lng": 74.358700}; a = "33.684400, 73.047900"',
+    ],
+)
+def test_every_gps_location_is_masked(tmp_path, source):
+    (tmp_path / "a.js").write_text(f"console.log(user, {source})\n")
+    result = scan(tmp_path)
+    assert sum(f.rule_id == "PII-GPS" for f in result.findings) == 2
+    for fmt in ("terminal", "json", "html"):
+        text = render(result, fmt)
+        for raw in ("33.684400", "73.047900", "31.520400", "74.358700"):
+            assert raw not in text
+
+
+def test_one_keyed_location_is_reported_once(tmp_path):
+    (tmp_path / "a.py").write_text("home = (lat := 0, 33.684400, 73.047900)\n")
+    assert sum(f.rule_id == "PII-GPS" for f in scan(tmp_path).findings) == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["userpassword", "usertoken", "userobj", "authtoken", "customeremail", "passwordhash", "USERPASSWORD"],
+)
+def test_lowercase_compounds_are_flagged(tmp_path, name):
+    (tmp_path / "a.js").write_text(f"console.log({name})\n")
+    assert "LOG-PII" in rules(scan(tmp_path))
+
+
+@pytest.mark.parametrize("name", ["usercount", "userscount", "userspace", "microphone", "tokenizer", "discard"])
+def test_lowercase_lookalikes_are_not_flagged(tmp_path, name):
+    (tmp_path / "a.js").write_text(f"console.log({name})\n")
+    assert not scan(tmp_path).findings
