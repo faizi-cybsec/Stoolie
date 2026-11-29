@@ -2,23 +2,42 @@
 
 Everything here is plain ``re`` and arithmetic: no third-party packages.
 """
+
 from __future__ import annotations
 
 import ipaddress
 import re
 
 # --------------------------------------------------------------------- email
-EMAIL_RE = re.compile(
-    r"(?<![\w.%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])"
-)
+EMAIL_RE = re.compile(r"(?<![\w.%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])")
 PLACEHOLDER_DOMAINS = {
-    "example.com", "example.org", "example.net", "test.com", "domain.com",
-    "email.com", "yourdomain.com", "yourcompany.com", "company.com", "localhost",
+    "example.com",
+    "example.org",
+    "example.net",
+    "test.com",
+    "domain.com",
+    "email.com",
+    "yourdomain.com",
+    "yourcompany.com",
+    "company.com",
+    "localhost",
 }
 PERSONAL_EMAIL_DOMAINS = {
-    "gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com",
-    "live.com", "icloud.com", "me.com", "protonmail.com", "proton.me",
-    "aol.com", "msn.com", "mail.com", "yandex.com", "gmx.com",
+    "gmail.com",
+    "googlemail.com",
+    "yahoo.com",
+    "hotmail.com",
+    "outlook.com",
+    "live.com",
+    "icloud.com",
+    "me.com",
+    "protonmail.com",
+    "proton.me",
+    "aol.com",
+    "msn.com",
+    "mail.com",
+    "yandex.com",
+    "gmx.com",
 }
 # "logo@2x.png" is an image name, not an email address.
 FILE_EXT_TLDS = {"png", "jpg", "jpeg", "gif", "svg", "webp", "css", "js", "ico", "woff", "woff2"}
@@ -84,14 +103,35 @@ def is_card_number(candidate: str) -> str | None:
 
 # --------------------------------------------------------------------- IBAN
 IBAN_LENGTHS = {
-    "PK": 24, "GB": 22, "DE": 22, "FR": 27, "ES": 24, "IT": 27, "NL": 18,
-    "AE": 23, "SA": 24, "TR": 26, "BE": 16, "CH": 21, "IE": 22, "AT": 20,
-    "PT": 25, "SE": 24, "NO": 15, "DK": 18, "PL": 28, "FI": 18, "GR": 27,
-    "LU": 20, "QA": 29, "KW": 30, "BH": 22, "JO": 30, "EG": 29,
+    "PK": 24,
+    "GB": 22,
+    "DE": 22,
+    "FR": 27,
+    "ES": 24,
+    "IT": 27,
+    "NL": 18,
+    "AE": 23,
+    "SA": 24,
+    "TR": 26,
+    "BE": 16,
+    "CH": 21,
+    "IE": 22,
+    "AT": 20,
+    "PT": 25,
+    "SE": 24,
+    "NO": 15,
+    "DK": 18,
+    "PL": 28,
+    "FI": 18,
+    "GR": 27,
+    "LU": 20,
+    "QA": 29,
+    "KW": 30,
+    "BH": 22,
+    "JO": 30,
+    "EG": 29,
 }
-IBAN_RE = re.compile(
-    r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b|\b[A-Z]{2}\d{2}(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,4})?\b"
-)
+IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b|\b[A-Z]{2}\d{2}(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,4})?\b")
 
 
 def iban_ok(candidate: str) -> bool:
@@ -110,7 +150,7 @@ IP_RE = re.compile(
 )
 # "version 1.2.3.4", "==1.2.3.4", "v1.2.3.4" are version numbers, not addresses.
 VERSION_PREFIX_RE = re.compile(
-    r"""(?ix)(?:\b(?:version|ver|release|build|rev)\b["']?\s*[:=]?\s*["']?|(?:==|>=|<=|~=|\^|~)\s*|\bv)$"""
+    r"""(?ix)(?:\b(?:version|ver|release|build|rev|oid)\b["']?\s*[:=]?\s*["']?|(?:==|>=|<=|~=|\^|~)\s*|\bv)$"""
 )
 NETMASK_OCTETS = {"0", "128", "192", "224", "240", "248", "252", "254", "255"}
 
@@ -136,6 +176,12 @@ GPS_PAIR_RE = re.compile(r"(?<![\w.])([-+]?\d{1,2}\.\d{4,})\s*,\s*([-+]?\d{1,3}\
 GPS_KEYED_RE = re.compile(
     r"""(?ix)\blat(?:itude)?["']?\s*[:=]\s*(-?\d{1,2}\.\d{3,})[^0-9-]{1,25}
         (?:lng|lon|long|longitude)["']?\s*[:=]\s*(-?\d{1,3}\.\d{3,})"""
+)
+
+
+# Number pairs inside vector graphics are drawing coordinates, not locations.
+GRAPHICS_CTX_RE = re.compile(
+    r"""(?i)<(?:svg|path|polygon|polyline)\b|\bsvg\w*\s*[:=]|\bpoints\s*=|\bviewBox\b|\sd=["']"""
 )
 
 
