@@ -1,4 +1,5 @@
 """File walking, skip rules, ignore handling and orchestration."""
+
 from __future__ import annotations
 
 import os
@@ -8,25 +9,59 @@ from datetime import datetime, timezone
 from fnmatch import fnmatch
 from pathlib import Path
 
-from .detectors import analyze_file
+from .detectors import MAX_LINE, analyze_file
 from .inventory import build_inventory, build_third_parties
 from .models import SEVERITY_RANK, Finding, ScanResult
 from .scoring import compute_score, grade_for
 
 MAX_FILE_BYTES = 1_000_000  # files above 1 MB are skipped
 SKIP_DIRS = {
-    ".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pycache__", ".tox",
-    ".mypy_cache", ".pytest_cache", ".eggs", ".idea", ".vscode", "dist", "build", ".next",
-    ".gradle", "Pods",
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "venv",
+    ".venv",
+    "__pycache__",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".eggs",
+    ".idea",
+    ".vscode",
+    "dist",
+    "build",
+    ".next",
+    ".gradle",
+    "Pods",
 }
 LOCKFILES = {
-    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "pipfile.lock",
-    "composer.lock", "cargo.lock", "gemfile.lock", "go.sum", "uv.lock", "bun.lockb",
-    "npm-shrinkwrap.json", "packages.lock.json", "pubspec.lock", "podfile.lock",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "poetry.lock",
+    "pipfile.lock",
+    "composer.lock",
+    "cargo.lock",
+    "gemfile.lock",
+    "go.sum",
+    "uv.lock",
+    "bun.lockb",
+    "npm-shrinkwrap.json",
+    "packages.lock.json",
+    "pubspec.lock",
+    "podfile.lock",
 }
 SKIP_SUFFIXES = (".min.js", ".min.css", ".map")
 IGNORE_FILE = ".stoolieignore"
-SUPPRESS_RE = re.compile(r"stoolie:\s*ignore", re.I)
+# "stoolie: ignore" or "stoolie: ignore[RULE-A, RULE-B]", only after a comment marker.
+SUPPRESS_RE = re.compile(
+    r"(?:#|//|/\*|<!--|--|;|^\s*\*)\s*(?i:stoolie:\s*ignore)(?![\w-])(?:\s*\[(?P<rules>[\w\-, ]*)\])?"
+)
+STRING_RE = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""")
+# Skipped by default, but worth telling the user about because they can hold real source.
+REPORTED_SKIP_DIRS = {"build", "dist"}
+UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 
 # ------------------------------------------------------------------- ignores
@@ -68,23 +103,42 @@ def is_ignored(rel: str, patterns: list[str], is_dir: bool = False) -> bool:
 
 
 # ------------------------------------------------------------------ walking
-def iter_files(root: Path, patterns: list[str]):
+def suppressions(lines: list[str]) -> dict[int, set[str] | None]:
+    """Map line number to the suppressed rule ids (None means every rule)."""
+    found: dict[int, set[str] | None] = {}
+    for n, line in enumerate(lines, 1):
+        if "stoolie:" not in line.lower():
+            continue
+        m = SUPPRESS_RE.search(STRING_RE.sub('""', line))
+        if m:
+            rules = m.group("rules")
+            found[n] = None if rules is None else {r.strip().upper() for r in rules.split(",") if r.strip()}
+    return found
+
+
+def iter_files(root: Path, patterns: list[str], stats: dict[str, int] | None = None):
     """Yield (relative posix path, absolute Path) for every file worth scanning."""
+    stats = {} if stats is None else stats
     for dirpath, dirnames, filenames in _walk(root):
         rel_dir = Path(dirpath).relative_to(root).as_posix()
         rel_dir = "" if rel_dir == "." else rel_dir
-        dirnames[:] = sorted(
-            d for d in dirnames
-            if d not in SKIP_DIRS
-            and not d.endswith(".egg-info")
-            and not is_ignored(f"{rel_dir}/{d}".lstrip("/"), patterns, is_dir=True)
-        )
+        kept = []
+        for d in sorted(dirnames):
+            if d in SKIP_DIRS or d.endswith(".egg-info"):
+                if d in REPORTED_SKIP_DIRS:
+                    stats["default_dirs"] = stats.get("default_dirs", 0) + 1
+            elif is_ignored(f"{rel_dir}/{d}".lstrip("/"), patterns, is_dir=True):
+                stats["ignored"] = stats.get("ignored", 0) + 1
+            else:
+                kept.append(d)
+        dirnames[:] = kept
         for name in sorted(filenames):
             low = name.lower()
             if name == IGNORE_FILE or low in LOCKFILES or low.endswith(SKIP_SUFFIXES):
                 continue
             rel = f"{rel_dir}/{name}".lstrip("/")
             if is_ignored(rel, patterns):
+                stats["ignored"] = stats.get("ignored", 0) + 1
                 continue
             yield rel, Path(dirpath) / name
 
@@ -114,6 +168,8 @@ def _read_text_with_reason(path: Path, root: Path | None = None) -> tuple[str | 
         data = path.read_bytes()
     except OSError:
         return None, "unreadable"
+    if data.startswith(UTF16_BOMS):
+        return data.decode("utf-16", errors="replace"), None
     if b"\x00" in data[:8192]:
         return None, "binary"
     return data.decode("utf-8", errors="replace"), None
@@ -129,26 +185,36 @@ def _build_skip_warnings(skip_reasons: dict[str, int]) -> list[str]:
         warnings.append(f"{n} symlink(s) skipped because targets resolve outside the scan root.")
     if n := skip_reasons.get("binary", 0):
         warnings.append(f"{n} binary file(s) skipped.")
+    if n := skip_reasons.get("long_lines", 0):
+        warnings.append(f"{n} line(s) longer than {MAX_LINE} characters were only partly scanned.")
     return warnings
 
 
 # --------------------------------------------------------------------- scan
-def scan(path: str | Path, name: str | None = None) -> ScanResult:
-    """Scan a folder and return a :class:`ScanResult`. Never executes scanned code."""
+def scan(path: str | Path, name: str | None = None, use_ignores: bool = True, oversized: int = 0) -> ScanResult:
+    """Scan a folder and return a :class:`ScanResult`. Never executes scanned code.
+
+    ``use_ignores=False`` disregards ``.stoolieignore`` and inline suppression comments.
+    ``oversized`` counts large files the caller already left out (e.g. not downloaded).
+    """
     started = time.perf_counter()
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     root = Path(path).resolve()
     if not root.is_dir():
         raise NotADirectoryError(f"not a directory: {path}")
 
-    patterns = load_ignore_patterns(root)
+    patterns = load_ignore_patterns(root) if use_ignores else []
     findings: list[Finding] = []
     records: list[dict] = []
     files_scanned = 0
     files_skipped = 0
     skip_reasons: dict[str, int] = {}
+    if oversized:
+        files_skipped = skip_reasons["oversized"] = oversized
+    stats: dict[str, int] = {}
+    suppressed_count = 0
 
-    for rel, abs_path in iter_files(root, patterns):
+    for rel, abs_path in iter_files(root, patterns, stats):
         text, reason = _read_text_with_reason(abs_path, root=root)
         if text is None:
             files_skipped += 1
@@ -157,18 +223,36 @@ def scan(path: str | Path, name: str | None = None) -> ScanResult:
             continue
         files_scanned += 1
         file_findings, file_records = analyze_file(rel, text)
-        if "stoolie:" in text.lower():
-            suppressed = {i for i, ln in enumerate(text.splitlines(), 1) if SUPPRESS_RE.search(ln)}
-            file_findings = [f for f in file_findings if f.line not in suppressed]
-            file_records = [r for r in file_records if r["line"] not in suppressed]
+        if long := sum(1 for ln in text.splitlines() if len(ln) > MAX_LINE):
+            skip_reasons["long_lines"] = skip_reasons.get("long_lines", 0) + long
+        if use_ignores and "stoolie:" in text.lower():
+            marks = suppressions(text.splitlines())
+            kept = [
+                f
+                for f in file_findings
+                if not (f.line in marks and ((rules := marks[f.line]) is None or f.rule_id in rules))
+            ]
+            suppressed_count += len(file_findings) - len(kept)
+            file_findings = kept
+            # A third-party reference is hidden only when the whole line is suppressed.
+            file_records = [r for r in file_records if not (r["line"] in marks and marks[r["line"]] is None)]
         findings += file_findings
         records += file_records
 
     findings.sort(key=lambda f: (-SEVERITY_RANK[f.severity], f.file, f.line, f.rule_id))
-    score = compute_score(findings)
-    scan_complete = not any(
-        skip_reasons.get(k, 0) > 0 for k in ("oversized", "unreadable", "symlink_outside_root")
+    score = compute_score(findings) if files_scanned else None
+    scan_complete = files_scanned > 0 and not any(
+        skip_reasons.get(k, 0) > 0 for k in ("oversized", "unreadable", "symlink_outside_root", "long_lines")
     )
+    warnings = _build_skip_warnings(skip_reasons)
+    if not files_scanned:
+        warnings.insert(0, "No files were scanned, so no grade was given.")
+    if n := stats.get("ignored", 0):
+        warnings.append(f"{n} file(s) or folder(s) excluded by .stoolieignore.")
+    if suppressed_count:
+        warnings.append(f"{suppressed_count} finding(s) hidden by 'stoolie: ignore' comments.")
+    if n := stats.get("default_dirs", 0):
+        warnings.append(f"{n} build/dist folder(s) skipped by default.")
     return ScanResult(
         target=name or root.name,
         files_scanned=files_scanned,
@@ -178,9 +262,11 @@ def scan(path: str | Path, name: str | None = None) -> ScanResult:
         third_parties=build_third_parties(records),
         inventory=build_inventory(findings),
         score=score,
-        grade=grade_for(score),
+        grade="N/A" if score is None else grade_for(score),
         files_skipped=files_skipped,
         skip_reasons=skip_reasons,
-        scan_warnings=_build_skip_warnings(skip_reasons),
+        scan_warnings=warnings,
         scan_complete=scan_complete,
+        files_ignored=stats.get("ignored", 0),
+        findings_suppressed=suppressed_count,
     )
