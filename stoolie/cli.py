@@ -1,4 +1,5 @@
 """Command-line interface: ``stoolie scan <path|github-url>``."""
+
 from __future__ import annotations
 
 import argparse
@@ -14,7 +15,7 @@ from pathlib import Path
 from . import __version__
 from .models import SEVERITIES, SEVERITY_RANK
 from .report import TAGLINE, render
-from .scanner import scan
+from .scanner import MAX_FILE_BYTES, scan
 
 GITHUB_RE = re.compile(r"^https://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 DEFAULT_MAX_REPO_MB = 100
@@ -25,9 +26,11 @@ def _default_max_repo_mb() -> int:
     if raw is None:
         return DEFAULT_MAX_REPO_MB
     try:
-        return max(0, int(raw))
+        value = int(raw)
     except ValueError:
         return DEFAULT_MAX_REPO_MB
+    # A negative value is a mistake; it must not silently disable the limit.
+    return value if value >= 0 else DEFAULT_MAX_REPO_MB
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -38,11 +41,30 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("target", help="folder path, or https://github.com/user/repo")
     s.add_argument("--format", choices=("terminal", "html", "json"), default="terminal")
     s.add_argument("--output", "-o", help="write the report to this file instead of stdout")
-    s.add_argument("--fail-on", choices=SEVERITIES, metavar="SEVERITY",
-                   help="exit with code 1 if any finding is at or above this severity (critical|high|medium|low)")
+    s.add_argument(
+        "--fail-on",
+        choices=SEVERITIES,
+        metavar="SEVERITY",
+        help="exit with code 1 if any finding is at or above this severity (critical|high|medium|low)",
+    )
     s.add_argument("--no-color", action="store_true", help="disable ANSI colours in terminal output")
-    s.add_argument("--max-repo-mb", type=int, default=_default_max_repo_mb(),
-                   help="max cloned GitHub repository size in MB (0 to disable, default: 100)")
+    s.add_argument(
+        "--max-repo-mb",
+        type=int,
+        default=_default_max_repo_mb(),
+        help="max cloned GitHub repository size in MB (0 to disable, default: 100)",
+    )
+    ig = s.add_mutually_exclusive_group()
+    ig.add_argument(
+        "--no-ignore",
+        dest="use_ignores",
+        action="store_false",
+        default=None,
+        help="disregard .stoolieignore and 'stoolie: ignore' comments (default for GitHub URLs)",
+    )
+    ig.add_argument(
+        "--use-ignore", dest="use_ignores", action="store_true", help="honour them (default for local folders)"
+    )
     return p
 
 
@@ -50,17 +72,79 @@ def _rmtree(path: str) -> None:
     def onerror(func, p, _exc):  # git marks pack files read-only (matters on Windows)
         os.chmod(p, stat.S_IWRITE)
         func(p)
+
     if sys.version_info >= (3, 12):
         shutil.rmtree(path, onexc=onerror)
     else:
         shutil.rmtree(path, onerror=onerror)
 
 
-def _clone(url: str, dest: str) -> None:
-    subprocess.run(
-        ["git", "clone", "--depth", "1", "--quiet", "--filter=blob:limit=1m", "--", url, dest],
-        check=True, capture_output=True, timeout=300,
+class RepoTooLarge(Exception):
+    """The files to be checked out exceed the size limit."""
+
+
+def _git(args: list[str], stdin: bytes | None = None) -> bytes:
+    env = {**os.environ, "GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
+    return subprocess.run(["git", *args], input=stdin, env=env, check=True, capture_output=True, timeout=300).stdout
+
+
+def _clone(url: str, dest: str, max_bytes: int = 0) -> int:
+    """Shallow-clone ``url``, leaving files over 1 MB undownloaded.
+
+    The total size is checked before any file is written. Returns the number of
+    large files that were left out.
+    """
+    _git(
+        [
+            "clone",
+            "--depth",
+            "1",
+            "--quiet",
+            "--no-checkout",
+            f"--filter=blob:limit={MAX_FILE_BYTES + 1}",
+            "--",
+            url,
+            dest,
+        ]
     )
+    repo = ["-C", dest]
+    listed = _git([*repo, "rev-list", "--objects", "--missing=print", "HEAD"]).splitlines()
+    missing = {line[1:] for line in listed if line.startswith(b"?")}
+
+    wanted: list[tuple[bytes, bytes]] = []  # (object id, path)
+    omitted = 0
+    for entry in _git([*repo, "ls-tree", "-r", "-z", "--full-tree", "HEAD"]).split(b"\0"):
+        if not entry:
+            continue
+        meta, path = entry.split(b"\t", 1)
+        _mode, kind, oid = meta.split()
+        if kind != b"blob":
+            continue  # submodules are not fetched
+        if oid in missing:
+            omitted += 1
+        else:
+            wanted.append((oid, path))
+
+    if max_bytes and wanted:
+        ids = b"".join(oid + b"\n" for oid, _ in wanted)
+        sizes = _git([*repo, "cat-file", "--batch-check=%(objectsize)"], stdin=ids).split()
+        if sum(int(n) for n in sizes) > max_bytes:
+            raise RepoTooLarge
+    if wanted:
+        paths = b"".join(path + b"\0" for _, path in wanted)
+        _git(
+            [
+                "--literal-pathspecs",
+                *repo,
+                "checkout",
+                "--quiet",
+                "HEAD",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            stdin=paths,
+        )
+    return omitted
 
 
 def _dir_size_bytes(path: Path) -> int:
@@ -85,13 +169,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     tmp: str | None = None
+    oversized = 0
     try:
         gh = GITHUB_RE.match(args.target)
         if gh:
             tmp = tempfile.mkdtemp(prefix="stoolie-")
             dest = os.path.join(tmp, "repo")
+            too_large = f"stoolie: cloned repository exceeds {args.max_repo_mb} MB limit (use --max-repo-mb to adjust)."
             try:
-                _clone(args.target, dest)
+                oversized = _clone(args.target, dest, args.max_repo_mb * 1024 * 1024)
+            except RepoTooLarge:
+                print(too_large, file=sys.stderr)
+                return 2
             except FileNotFoundError:
                 print("stoolie: git is not installed; it is needed to scan GitHub URLs.", file=sys.stderr)
                 return 2
@@ -99,11 +188,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"stoolie: could not clone {args.target} (is the repository public?)", file=sys.stderr)
                 return 2
             if args.max_repo_mb > 0 and _dir_size_bytes(Path(dest)) > args.max_repo_mb * 1024 * 1024:
-                print(
-                    f"stoolie: cloned repository exceeds {args.max_repo_mb} MB limit "
-                    "(use --max-repo-mb to adjust).",
-                    file=sys.stderr,
-                )
+                print(too_large, file=sys.stderr)
                 return 2
             path, name = dest, f"{gh.group(1)}/{gh.group(2)}"
         else:
@@ -115,14 +200,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"stoolie: not a folder: {path}", file=sys.stderr)
                 return 2
 
-        result = scan(path, name=name)
+        use_ignores = not gh if args.use_ignores is None else args.use_ignores
+        result = scan(path, name=name, use_ignores=use_ignores, oversized=oversized)
     finally:
         if tmp:
             _rmtree(tmp)
 
     to_file = bool(args.output)
-    use_color = (not args.no_color and not to_file and sys.stdout.isatty()
-                 and not os.environ.get("NO_COLOR"))
+    use_color = not args.no_color and not to_file and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     text = render(result, args.format, color=use_color)
     if to_file:
         try:
@@ -130,11 +215,15 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as exc:
             print(f"stoolie: cannot write {args.output}: {exc}", file=sys.stderr)
             return 2
-        print(f"Report written to {args.output} (Privacy Grade {result.grade}, {result.score}/100)")
+        score_text = "not scored" if result.score is None else f"{result.score}/100"
+        print(f"Report written to {args.output} (Privacy Grade {result.grade}, {score_text})")
     else:
         sys.stdout.write(text)
 
     if args.fail_on:
+        if not result.files_scanned:
+            print("stoolie: no files were scanned, so --fail-on cannot pass.", file=sys.stderr)
+            return 2
         threshold = SEVERITY_RANK[args.fail_on]
         if any(SEVERITY_RANK[f.severity] >= threshold for f in result.findings):
             return 1
