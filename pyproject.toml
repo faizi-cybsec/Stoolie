@@ -19,7 +19,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "mypy"]
+dev = ["pytest", "ruff>=0.16,<0.17", "mypy"]
 
 [project.scripts]
 stoolie = "stoolie.cli:main"
@@ -41,6 +41,7 @@ pythonpath = ["."]
 line-length = 120
 target-version = "py310"
 src = ["stoolie", "tests"]
+extend-exclude = ["samples"]  # deliberately leaky demo code, kept as written
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
