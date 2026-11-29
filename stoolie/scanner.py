@@ -103,10 +103,66 @@ def is_ignored(rel: str, patterns: list[str], is_dir: bool = False) -> bool:
 
 
 # ------------------------------------------------------------------ walking
-def suppressions(lines: list[str]) -> dict[int, set[str] | None]:
+# extension -> (delimiters of strings that can span lines, line comment marker, has /* */ comments)
+_JS = (("`",), "//", True)
+_TRIPLE = ('"""', "'''")
+MULTILINE_SYNTAX: dict[str, tuple[tuple[str, ...], str, bool]] = {
+    **dict.fromkeys((".py", ".pyi"), (_TRIPLE, "#", False)),
+    **dict.fromkeys((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go"), _JS),
+    **dict.fromkeys((".kt", ".kts", ".swift", ".dart", ".java"), (_TRIPLE, "//", True)),
+}
+
+
+def blank_multiline_strings(lines: list[str], ext: str) -> list[str]:
+    """Remove the contents of strings that span lines, so markers inside them do not count."""
+    if ext not in MULTILINE_SYNTAX:
+        return lines
+    delimiters, line_comment, has_blocks = MULTILINE_SYNTAX[ext]
+    out: list[str] = []
+    closing = ""  # the delimiter that ends the current string or block comment
+    for line in lines:
+        kept: list[str] = []
+        i = 0
+        while i < len(line):
+            if closing == "*/":  # block comment text is kept: markers there are real
+                end = line.find(closing, i)
+                stop = len(line) if end < 0 else end + 2
+                kept.append(line[i:stop])
+                closing = "" if end >= 0 else closing
+                i = stop
+            elif closing:  # inside a multi-line string: drop everything up to its end
+                if line[i] == "\\":
+                    i += 2
+                elif line.startswith(closing, i):
+                    i += len(closing)
+                    closing = ""
+                else:
+                    i += 1
+            elif line.startswith(line_comment, i):
+                kept.append(line[i:])
+                break
+            elif has_blocks and line.startswith("/*", i):
+                closing = "*/"
+                kept.append("/*")
+                i += 2
+            elif delimiter := next((d for d in delimiters if line.startswith(d, i)), ""):
+                closing = delimiter
+                kept.append('""')
+                i += len(delimiter)
+            elif line[i] in "\"'" and (m := STRING_RE.match(line, i)):
+                kept.append(m.group())
+                i = m.end()
+            else:
+                kept.append(line[i])
+                i += 1
+        out.append("".join(kept))
+    return out
+
+
+def suppressions(lines: list[str], ext: str = "") -> dict[int, set[str] | None]:
     """Map line number to the suppressed rule ids (None means every rule)."""
     found: dict[int, set[str] | None] = {}
-    for n, line in enumerate(lines, 1):
+    for n, line in enumerate(blank_multiline_strings(lines, ext), 1):
         if "stoolie:" not in line.lower():
             continue
         m = SUPPRESS_RE.search(STRING_RE.sub('""', line))
@@ -226,7 +282,7 @@ def scan(path: str | Path, name: str | None = None, use_ignores: bool = True, ov
         if long := sum(1 for ln in text.splitlines() if len(ln) > MAX_LINE):
             skip_reasons["long_lines"] = skip_reasons.get("long_lines", 0) + long
         if use_ignores and "stoolie:" in text.lower():
-            marks = suppressions(text.splitlines())
+            marks = suppressions(text.splitlines(), abs_path.suffix.lower())
             kept = [
                 f
                 for f in file_findings
