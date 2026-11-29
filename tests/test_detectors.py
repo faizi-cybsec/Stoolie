@@ -383,6 +383,7 @@ def test_skip_rules(tmp_path):
     _write(tmp_path, "node_modules/lib/x.js", CARD_LINE)
     _write(tmp_path, "venv/lib/x.py", CARD_LINE)
     _write(tmp_path, "__pycache__/x.py", CARD_LINE)
+    _write(tmp_path, "pkg.egg-info/PKG-INFO", CARD_LINE)
     _write(tmp_path, ".git/config", CARD_LINE)
     _write(tmp_path, "package-lock.json", CARD_LINE)
     _write(tmp_path, "app.min.js", CARD_LINE)

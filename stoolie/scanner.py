@@ -16,7 +16,7 @@ from .scoring import compute_score, grade_for
 MAX_FILE_BYTES = 1_000_000  # files above 1 MB are skipped
 SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pycache__", ".tox",
-    ".mypy_cache", ".pytest_cache", ".idea", ".vscode", "dist", "build", ".next",
+    ".mypy_cache", ".pytest_cache", ".eggs", ".idea", ".vscode", "dist", "build", ".next",
     ".gradle", "Pods",
 }
 LOCKFILES = {
@@ -75,7 +75,9 @@ def iter_files(root: Path, patterns: list[str]):
         rel_dir = "" if rel_dir == "." else rel_dir
         dirnames[:] = sorted(
             d for d in dirnames
-            if d not in SKIP_DIRS and not is_ignored(f"{rel_dir}/{d}".lstrip("/"), patterns, is_dir=True)
+            if d not in SKIP_DIRS
+            and not d.endswith(".egg-info")
+            and not is_ignored(f"{rel_dir}/{d}".lstrip("/"), patterns, is_dir=True)
         )
         for name in sorted(filenames):
             low = name.lower()
