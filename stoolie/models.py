@@ -1,7 +1,18 @@
 """Plain data containers shared across Stoolie."""
+
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
+
+# Control and bidirectional-override characters that could rewrite terminal output.
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def strip_control(text: str) -> str:
+    """Replace characters that are unsafe to print with a space."""
+    return CONTROL_RE.sub(" ", text)
+
 
 SEVERITIES = ("critical", "high", "medium", "low")
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -63,9 +74,11 @@ class ScanResult:
     findings: list[Finding]
     third_parties: list[ThirdParty]
     inventory: dict[str, int]
-    score: int
-    grade: str
+    score: int | None  # None when no file was scanned
+    grade: str  # "N/A" when no file was scanned
     files_skipped: int = 0
     skip_reasons: dict[str, int] = field(default_factory=dict)
     scan_warnings: list[str] = field(default_factory=list)
     scan_complete: bool = True
+    files_ignored: int = 0  # files and folders excluded by .stoolieignore
+    findings_suppressed: int = 0  # findings hidden by inline comments
