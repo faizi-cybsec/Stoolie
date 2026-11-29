@@ -1,4 +1,5 @@
 """Detector, inventory, scanner and sample-app tests. No network."""
+
 import os
 from pathlib import Path
 
@@ -22,21 +23,30 @@ def rules(code: str, name: str = "app.py") -> list[str]:
 
 
 # ------------------------------------------------------------------ cards
-@pytest.mark.parametrize("number", [
-    "4242 4242 4242 4242", "4111111111111111", "5555-5555-5555-4444",
-    "378282246310005", "6011111111111117",
-])
+@pytest.mark.parametrize(
+    "number",
+    [
+        "4242 4242 4242 4242",
+        "4111111111111111",
+        "5555-5555-5555-4444",
+        "378282246310005",
+        "6011111111111117",
+    ],
+)
 def test_card_positive(number):
     assert "PII-CARD" in rules(f'card = "{number}"')
 
 
-@pytest.mark.parametrize("number", [
-    "4242424242424243",      # 16 digits, fails Luhn
-    "1234567890123456",      # fails Luhn
-    "1111111111111117",      # passes Luhn but is not a real issuer range
-    "0000000000000000",      # all the same digit
-    "1700000000000",         # millisecond timestamp
-])
+@pytest.mark.parametrize(
+    "number",
+    [
+        "4242424242424243",  # 16 digits, fails Luhn
+        "1234567890123456",  # fails Luhn
+        "1111111111111117",  # passes Luhn but is not a real issuer range
+        "0000000000000000",  # all the same digit
+        "1700000000000",  # millisecond timestamp
+    ],
+)
 def test_card_negative(number):
     assert "PII-CARD" not in rules(f"x = {number}")
 
@@ -63,19 +73,33 @@ def test_email_company_domain_is_low():
     assert f.severity == "low"
 
 
-@pytest.mark.parametrize("text", [
-    'a = "user@example.com"', 'a = "user@sub.example.com"', 'img = "logo@2x.png"', 'url = "git@github.com:me/repo.git"',
-    "@decorator", 'from = "noreply@acme.io"',
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        'a = "user@example.com"',
+        'a = "user@sub.example.com"',
+        'img = "logo@2x.png"',
+        'url = "git@github.com:me/repo.git"',
+        "@decorator",
+        'from = "noreply@acme.io"',
+    ],
+)
 def test_email_negative(text):
     assert "PII-EMAIL" not in rules(text)
 
 
 # ------------------------------------------------------------------ phones
-@pytest.mark.parametrize("phone", [
-    "+92 300 1234567", "0300-1234567", "03001234567", "+923001234567", "+1 415 555 2671",
-    "+44 20 7946 0958",
-])
+@pytest.mark.parametrize(
+    "phone",
+    [
+        "+92 300 1234567",
+        "0300-1234567",
+        "03001234567",
+        "+923001234567",
+        "+1 415 555 2671",
+        "+44 20 7946 0958",
+    ],
+)
 def test_phone_positive(phone):
     assert "PII-PHONE" in rules(f'tel = "{phone}"')
 
@@ -93,16 +117,19 @@ def test_cnic():
 
 
 # --------------------------------------------------------------------- IPs
-@pytest.mark.parametrize("line,expected", [
-    ('server = "8.8.8.8"', True),
-    ('host = "192.168.1.10"', True),
-    ('host = "127.0.0.1"', False),
-    ('host = "0.0.0.0"', False),
-    ('version = "1.2.3.4"', False),
-    ("requests==2.31.0.1", False),
-    ('mask = "255.255.255.0"', False),
-    ('"v1.2.3.4"', False),
-])
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        ('server = "8.8.8.8"', True),
+        ('host = "192.168.1.10"', True),
+        ('host = "127.0.0.1"', False),
+        ('host = "0.0.0.0"', False),
+        ('version = "1.2.3.4"', False),
+        ("requests==2.31.0.1", False),
+        ('mask = "255.255.255.0"', False),
+        ('"v1.2.3.4"', False),
+    ],
+)
 def test_ip(line, expected):
     assert ("PII-IP" in rules(line)) is expected
 
@@ -130,10 +157,15 @@ def test_iban():
 
 
 # --------------------------------------------------------------------- DOB
-@pytest.mark.parametrize("line", [
-    'dob = "1999-04-12"', '{"date_of_birth": "12/04/1999"}', "birth_date: 12-04-1999",
-    "dob = datetime(1999, 4, 12)",
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'dob = "1999-04-12"',
+        '{"date_of_birth": "12/04/1999"}',
+        "birth_date: 12-04-1999",
+        "dob = datetime(1999, 4, 12)",
+    ],
+)
 def test_dob_positive(line):
     assert "PII-DOB" in rules(line)
 
@@ -143,20 +175,34 @@ def test_dob_negative(line):
     assert "PII-DOB" not in rules(line)
 
 
-def test_docs_skip_soft_pii_but_keep_cards():
-    text = 'mail me at person@gmail.com or 03001234567, card 4242 4242 4242 4242'
+def test_docs_are_scanned_for_all_pii():
+    text = "mail me at person@gmail.com or 03001234567, card 4242 4242 4242 4242"
     found = rules(text, "README.md")
-    assert "PII-EMAIL" not in found and "PII-PHONE" not in found
+    assert "PII-EMAIL" in found and "PII-PHONE" in found
     assert "PII-CARD" in found
 
 
 # ---------------------------------------------------------------- trackers
 def test_at_least_sixteen_trackers_shipped():
     names = {t["name"] for t in load_signatures()["trackers"]}
-    for expected in ["Google Analytics", "Google Tag Manager", "Meta (Facebook) Pixel", "Mixpanel",
-                     "Amplitude", "Hotjar", "Microsoft Clarity", "FullStory", "Sentry", "Segment",
-                     "PostHog", "Intercom", "Crisp", "Firebase Analytics", "TikTok Pixel",
-                     "LinkedIn Insight Tag"]:
+    for expected in [
+        "Google Analytics",
+        "Google Tag Manager",
+        "Meta (Facebook) Pixel",
+        "Mixpanel",
+        "Amplitude",
+        "Hotjar",
+        "Microsoft Clarity",
+        "FullStory",
+        "Sentry",
+        "Segment",
+        "PostHog",
+        "Intercom",
+        "Crisp",
+        "Firebase Analytics",
+        "TikTok Pixel",
+        "LinkedIn Insight Tag",
+    ]:
         assert expected in names
 
 
@@ -201,17 +247,24 @@ def test_https_is_recorded_but_not_flagged():
     assert records and not records[0]["insecure"]
 
 
-@pytest.mark.parametrize("line", [
-    'fetch("http://localhost:3000/api")', 'requests.get("http://127.0.0.1:8000/x")',
-    'fetch("http://192.168.0.5/api")', 'requests.get("http://example.com/x")',
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'fetch("http://localhost:3000/api")',
+        'requests.get("http://127.0.0.1:8000/x")',
+        'fetch("http://192.168.0.5/api")',
+        'requests.get("http://example.com/x")',
+    ],
+)
 def test_local_and_placeholder_http_not_flagged(line):
     assert "FLOW-HTTP" not in rules(line)
 
 
 def test_http_in_form_action_script_and_config():
     form = [f for f in run('<form action="http://pay.shady.io/charge">', "p.html")[0] if f.rule_id == "FLOW-HTTP"][0]
-    script = [f for f in run('<script src="http://cdn.shady.io/a.js"></script>', "p.html")[0] if f.rule_id == "FLOW-HTTP"][0]
+    script = [
+        f for f in run('<script src="http://cdn.shady.io/a.js"></script>', "p.html")[0] if f.rule_id == "FLOW-HTTP"
+    ][0]
     img = [f for f in run('<img src="http://cdn.shady.io/a.png">', "p.html")[0] if f.rule_id == "FLOW-HTTP"][0]
     api = [f for f in run('API_BASE_URL = "http://api.shady.io/v1"', "config.py")[0] if f.rule_id == "FLOW-HTTP"][0]
     assert "Form submits" in form.title
@@ -267,18 +320,21 @@ def test_third_party_grouping_counts_and_flags_insecure():
 
 
 # -------------------------------------------------------------- collection
-@pytest.mark.parametrize("html,word", [
-    ('<input type="email" name="email">', "email"),
-    ('<input type="password" name="pw">', "password"),
-    ('<input name="phone">', "phone"),
-    ('<input name="dob">', "birth"),
-    ('<input id="home_address">', "address"),
-    ('<input name="cnic">', "CNIC"),
-    ('<input name="ssn">', "SSN"),
-    ('<label>Date of Birth</label>', "birth"),
-    ('<TextField label="Phone number" />', "phone"),
-    ('<input name="full_name">', "name"),
-])
+@pytest.mark.parametrize(
+    "html,word",
+    [
+        ('<input type="email" name="email">', "email"),
+        ('<input type="password" name="pw">', "password"),
+        ('<input name="phone">', "phone"),
+        ('<input name="dob">', "birth"),
+        ('<input id="home_address">', "address"),
+        ('<input name="cnic">', "CNIC"),
+        ('<input name="ssn">', "SSN"),
+        ("<label>Date of Birth</label>", "birth"),
+        ('<TextField label="Phone number" />', "phone"),
+        ('<input name="full_name">', "name"),
+    ],
+)
 def test_form_fields(html, word):
     found = [f for f in run(html, "form.html")[0] if f.rule_id == "COL-FORM-FIELD"]
     assert found and any(word.lower() in f.title.lower() for f in found)
@@ -322,18 +378,30 @@ def test_android_permissions_one_finding_each():
 
 
 # -------------------------------------------------------------------- logs
-@pytest.mark.parametrize("line", [
-    "print(user.email)", "console.log(user)", 'logger.info(f"login by {user.email}")',
-    "console.log(password)", 'logging.debug("token=%s", token)', 'Log.d("TAG", userProfile.toString())',
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "print(user.email)",
+        "console.log(user)",
+        'logger.info(f"login by {user.email}")',
+        "console.log(password)",
+        'logging.debug("token=%s", token)',
+        'Log.d("TAG", userProfile.toString())',
+    ],
+)
 def test_log_positive(line):
     assert "LOG-PII" in rules(line, "a.js")
 
 
-@pytest.mark.parametrize("line", [
-    'print("Enter your email address")', 'logging.info("server started")',
-    'console.log("done")', 'print("user prompt:")',
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'print("Enter your email address")',
+        'logging.info("server started")',
+        'console.log("done")',
+        'print("user prompt:")',
+    ],
+)
 def test_log_negative(line):
     assert "LOG-PII" not in rules(line, "a.js")
 
@@ -349,15 +417,29 @@ def test_log_findings_are_labelled_heuristic_with_lower_confidence():
 def test_every_finding_has_all_fields_and_short_snippet():
     code = 'card = "4242 4242 4242 4242" ' + "x" * 500
     for f in run(code)[0]:
-        assert all([f.rule_id, f.title, f.category, f.severity, f.confidence, f.file,
-                    f.line, f.snippet, f.explanation, f.recommendation])
+        assert all(
+            [
+                f.rule_id,
+                f.title,
+                f.category,
+                f.severity,
+                f.confidence,
+                f.file,
+                f.line,
+                f.snippet,
+                f.explanation,
+                f.recommendation,
+            ]
+        )
         assert len(f.snippet) <= 100
 
 
 # ----------------------------------------------------------------- inventory
 def test_inventory_has_five_categories_and_counts():
-    findings, _ = run('mail = "a@gmail.com"\ncard = "4242 4242 4242 4242"\ngtag("x")\n'
-                      'navigator.geolocation.getCurrentPosition(cb)', "app.js")
+    findings, _ = run(
+        'mail = "a@gmail.com"\ncard = "4242 4242 4242 4242"\ngtag("x")\nnavigator.geolocation.getCurrentPosition(cb)',
+        "app.js",
+    )
     inv = build_inventory(findings)
     assert tuple(inv) == DATA_CATEGORIES
     assert inv["Contact data"] >= 1 and inv["Financial data"] == 1
@@ -392,10 +474,13 @@ def test_without_stoolieignore_everything_is_scanned(tmp_path):
 
 
 def test_inline_ignore_suppresses_only_that_line(tmp_path):
-    _write(tmp_path, "a.py",
-           'ok = "4242 4242 4242 4242"  # stoolie: ignore\n'
-           'bad = "4111 1111 1111 1111"\n'
-           'js = "5555 5555 5555 4444"  // stoolie: ignore\n')
+    _write(
+        tmp_path,
+        "a.py",
+        'ok = "4242 4242 4242 4242"  # stoolie: ignore\n'
+        'bad = "4111 1111 1111 1111"\n'
+        'js = "5555 5555 5555 4444"  // stoolie: ignore\n',
+    )
     res = scan(tmp_path)
     cards = [f for f in res.findings if f.rule_id == "PII-CARD"]
     assert [f.line for f in cards] == [2]
@@ -463,8 +548,15 @@ def test_sample_planted_issues_found(sample_result):
     assert len(by_rule["PII-CARD"]) == 1
     assert len(by_rule["PII-EMAIL"]) == 2
     assert len(by_rule["PII-CNIC"]) == 1
-    for rule in ("TRK-GOOGLE-ANALYTICS", "TRK-META-PIXEL", "TRK-HOTJAR", "FLOW-HTTP",
-                 "COL-GEO", "LOG-PII", "COL-STORAGE"):
+    for rule in (
+        "TRK-GOOGLE-ANALYTICS",
+        "TRK-META-PIXEL",
+        "TRK-HOTJAR",
+        "FLOW-HTTP",
+        "COL-GEO",
+        "LOG-PII",
+        "COL-STORAGE",
+    ):
         assert rule in by_rule, rule
     form_titles = " ".join(f.title.lower() for f in by_rule["COL-FORM-FIELD"])
     for word in ("email", "birth", "address"):
