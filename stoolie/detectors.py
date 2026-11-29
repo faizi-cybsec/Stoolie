@@ -326,7 +326,7 @@ def scan_pii_line(raw: str) -> tuple[str, list[tuple[str, int, dict]]]:
                     },
                 )
             )
-    gps_hit = False
+    pair_spans: list[tuple[int, int]] = []  # coordinates already reported
     graphics = P.GRAPHICS_CTX_RE.search(line)
     for m in [] if graphics else P.GPS_PAIR_RE.finditer(line):
         lat, lon = m.group(1), m.group(2)
@@ -344,24 +344,25 @@ def scan_pii_line(raw: str) -> tuple[str, list[tuple[str, int, dict]]]:
                     },
                 )
             )
-            gps_hit = True
-    if not gps_hit:
-        for mk in P.GPS_KEYED_RE.finditer(line):
-            if not P.gps_in_range(mk.group(1), mk.group(2)):
-                continue
-            redactions.append((mk.start(1), mk.end(1), _mask_digits(mk.group(1))))
-            redactions.append((mk.start(2), mk.end(2), _mask_digits(mk.group(2))))
-            pending.append(
-                (
-                    "PII-GPS",
-                    mk.start(),
-                    {
-                        "severity": "medium",
-                        "confidence": "medium",
-                        "data_category": "Location",
-                    },
-                )
+            pair_spans += [m.span(1), m.span(2)]
+    for mk in P.GPS_KEYED_RE.finditer(line):
+        if not P.gps_in_range(mk.group(1), mk.group(2)):
+            continue
+        if all(_overlaps(mk.span(g), pair_spans) for g in (1, 2)):
+            continue  # already reported as a pair above
+        redactions.append((mk.start(1), mk.end(1), _mask_digits(mk.group(1))))
+        redactions.append((mk.start(2), mk.end(2), _mask_digits(mk.group(2))))
+        pending.append(
+            (
+                "PII-GPS",
+                mk.start(),
+                {
+                    "severity": "medium",
+                    "confidence": "medium",
+                    "data_category": "Location",
+                },
             )
+        )
     dob_args = {"severity": "medium", "confidence": "medium", "data_category": "Contact data"}
     for md in P.DOB_RE.finditer(line):
         redactions.append((md.start(1), md.end(1), _mask_digits(md.group(1))))
@@ -895,16 +896,42 @@ SENSITIVE_WORDS = {
     "accesstoken",
     "refreshtoken",
 }
+# All-lowercase compounds such as "userpassword" or "authtoken" have no word boundary to split on.
+SENSITIVE_PREFIXES = ("user", "password", "passwd")
+SENSITIVE_SUFFIXES = (
+    "password",
+    "passwords",
+    "passwd",
+    "token",
+    "tokens",
+    "email",
+    "emails",
+    "phone",
+    "address",
+    "secret",
+    "profile",
+)
+NOT_SENSITIVE_WORDS = {"userspace", "userland", "microphone", "headphone", "earphone"}
 # "user_count" or "cardTotal" describe a number, not the data itself.
 AGGREGATE_WORDS = {"count", "counts", "total", "length", "len", "size"}
 STRONG_LOG_RE = re.compile(r"(?i)password|passwd|token|secret|ssn|cnic|credit|card")
 
 
+def _is_sensitive_word(word: str) -> bool:
+    if word in NOT_SENSITIVE_WORDS:
+        return False
+    if word in SENSITIVE_WORDS:
+        return True
+    if word.startswith("user") and word[4:].removeprefix("s") in AGGREGATE_WORDS:
+        return False  # "usercount" is a number
+    return word.startswith(SENSITIVE_PREFIXES) or word.endswith(SENSITIVE_SUFFIXES)
+
+
 def _sensitive_identifier(code: str) -> str | None:
-    """Return the first identifier containing a sensitive whole word (snake_case or camelCase)."""
+    """Return the first identifier with a sensitive word or lowercase compound."""
     for m in IDENT_RE.finditer(code):
         words = [w.lower() for w in WORD_RE.findall(m.group())]
-        if words and words[-1] not in AGGREGATE_WORDS and SENSITIVE_WORDS.intersection(words):
+        if words and words[-1] not in AGGREGATE_WORDS and any(map(_is_sensitive_word, words)):
             return m.group()
     return None
 
