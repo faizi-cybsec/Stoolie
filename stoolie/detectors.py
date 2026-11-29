@@ -256,12 +256,23 @@ def detect_pii(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
                         "severity": "medium", "confidence": "medium",
                         "data_category": "Location",
                     }))
-            m = P.DOB_RE.search(line) or P.DOB_CALL_RE.search(line)
+            m = P.DOB_RE.search(line)
             if m:
+                redactions.append((m.start(1), m.end(1), _mask_digits(m.group(1))))
                 pending.append(("PII-DOB", m.start(), {
                     "severity": "medium", "confidence": "medium",
                     "data_category": "Contact data",
                 }))
+            else:
+                m = P.DOB_CALL_RE.search(line)
+                if m:
+                    end_paren = line.find(")", m.start(1))
+                    end_idx = end_paren if end_paren != -1 else m.end(1)
+                    redactions.append((m.start(1), end_idx, _mask_digits(line[m.start(1):end_idx])))
+                    pending.append(("PII-DOB", m.start(), {
+                        "severity": "medium", "confidence": "medium",
+                        "data_category": "Contact data",
+                    }))
 
         if pending:
             shown = _apply_redactions(line, redactions)
@@ -371,6 +382,42 @@ def _extract_flow_urls(line: str) -> list[tuple[str, int]]:
     return urls
 
 
+_SUBMIT_FLOW_RE = re.compile(
+    r"(?i)\b(?:requests\.(?:post|put|patch)|sendBeacon|\$\.post)\b"
+    r"|\bmethod\s*[:=]\s*[\"'](?:POST|PUT|PATCH)[\"']"
+    r"|\b(?:data|json|body)\s*[:=]"
+)
+
+
+def _classify_http_flow(context: str, host: str) -> tuple[str, str]:
+    """Return (title, explanation) tailored to how the http:// URL is used."""
+    low = context.lower()
+    if "<form" in low:
+        return (
+            f"Form submits over unencrypted HTTP to {host}",
+            "Form submissions over plain http:// expose entered fields to anyone on the network path.",
+        )
+    if "<script" in low:
+        return (
+            f"Third-party script loaded over unencrypted HTTP from {host}",
+            "Scripts loaded over plain http:// can be tampered with in transit, allowing an attacker to inject arbitrary code into the page.",
+        )
+    if "<img" in low or "<iframe" in low:
+        return (
+            f"External resource loaded over unencrypted HTTP from {host}",
+            "External resources loaded over plain http:// leak the page request on the network and can be altered in transit. This alone does not establish that personal data is submitted.",
+        )
+    if _SUBMIT_FLOW_RE.search(context):
+        return (
+            f"Data submitted over unencrypted HTTP to {host}",
+            "Data submitted over plain http:// can be read or modified by anyone on the network path.",
+        )
+    return (
+        f"API communication over unencrypted HTTP with {host}",
+        "Network requests or endpoints configured with plain http:// can be intercepted or modified in transit.",
+    )
+
+
 def detect_flows(rel: str, lines: list[str]) -> tuple[list[Finding], list[dict]]:
     findings: list[Finding] = []
     records: list[dict] = []
@@ -413,6 +460,7 @@ def detect_flows(rel: str, lines: list[str]) -> tuple[list[Finding], list[dict]]
                 if not open_tag and paren_balance <= 0 and not nxt.rstrip().endswith((",", "\\", "+")):
                     break
 
+        flow_context = " ".join(txt for _, txt in candidate_lines)
         for ln_num, ln_text in candidate_lines:
             if "//" not in ln_text:
                 continue
@@ -431,9 +479,10 @@ def detect_flows(rel: str, lines: list[str]) -> tuple[list[Finding], list[dict]]
                 insecure = url.lower().startswith("http://")
                 records.append({"domain": host, "url": url, "file": rel, "line": ln_num, "insecure": insecure})
                 if insecure:
+                    title, why = _classify_http_flow(flow_context, host)
                     findings.append(_make("FLOW-HTTP", rel, ln_num, ln_text, severity="high",
                                           confidence="high" if is_call_ctx else "medium", start=start,
-                                          title=f"Data sent over unencrypted HTTP to {host}"))
+                                          title=title, why=why))
     return findings, records
 
 

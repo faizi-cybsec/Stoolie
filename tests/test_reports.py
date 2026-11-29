@@ -48,6 +48,7 @@ def test_pii_values_are_redacted_in_all_report_formats(tmp_path):
         "4242 4242 4242 4242",
         "35202-1234567-1",
         "PK36SCBL0000001123456702",
+        "1999-04-12",
     ]
     (tmp_path / "pii.py").write_text(
         'email = "faizan.secret@gmail.com"\n'
@@ -56,11 +57,12 @@ def test_pii_values_are_redacted_in_all_report_formats(tmp_path):
         'gps = [31.4504, 73.1350]\n'
         'card = "4242 4242 4242 4242"\n'
         'cnic = "35202-1234567-1"\n'
-        'iban = "PK36SCBL0000001123456702"\n',
+        'iban = "PK36SCBL0000001123456702"\n'
+        'dob = "1999-04-12"\n',
         encoding="utf-8",
     )
     res = scan(tmp_path)
-    assert len(res.findings) == 7
+    assert len(res.findings) == 8
     outputs = [render_terminal(res), render_html(res), render_json(res)]
     for out in outputs:
         for val in secrets:

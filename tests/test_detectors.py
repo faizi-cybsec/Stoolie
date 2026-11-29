@@ -211,9 +211,14 @@ def test_local_and_placeholder_http_not_flagged(line):
 
 
 def test_http_in_form_action_script_and_config():
-    assert "FLOW-HTTP" in rules('<form action="http://pay.shady.io/charge">', "p.html")
-    assert "FLOW-HTTP" in rules('<script src="http://cdn.shady.io/a.js"></script>', "p.html")
-    assert "FLOW-HTTP" in rules('API_BASE_URL = "http://api.shady.io/v1"', "config.py")
+    form = [f for f in run('<form action="http://pay.shady.io/charge">', "p.html")[0] if f.rule_id == "FLOW-HTTP"][0]
+    script = [f for f in run('<script src="http://cdn.shady.io/a.js"></script>', "p.html")[0] if f.rule_id == "FLOW-HTTP"][0]
+    img = [f for f in run('<img src="http://cdn.shady.io/a.png">', "p.html")[0] if f.rule_id == "FLOW-HTTP"][0]
+    api = [f for f in run('API_BASE_URL = "http://api.shady.io/v1"', "config.py")[0] if f.rule_id == "FLOW-HTTP"][0]
+    assert "Form submits" in form.title
+    assert "script" in script.title.lower() and "tampered" in script.explanation.lower()
+    assert "External resource" in img.title and "does not establish" in img.explanation
+    assert "API communication" in api.title
 
 
 def test_multiline_http_flow_preserves_url_line_number():

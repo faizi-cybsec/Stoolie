@@ -12,9 +12,16 @@ DEDUCTIONS = {"critical": 15, "high": 8, "medium": 4, "low": 1}
 
 
 def compute_score(findings: list[Finding]) -> int:
-    """Return an integer score from 0 to 100."""
-    score = 100 - sum(DEDUCTIONS.get(f.severity, 0) for f in findings)
-    return max(0, score)
+    """Return an integer score from 0 to 100, deduplicating identical fingerprints."""
+    seen_fp: set[str] = set()
+    total_deduction = 0
+    for f in findings:
+        if f.fingerprint:
+            if f.fingerprint in seen_fp:
+                continue
+            seen_fp.add(f.fingerprint)
+        total_deduction += DEDUCTIONS.get(f.severity, 0)
+    return max(0, 100 - total_deduction)
 
 
 def grade_for(score: int) -> str:

@@ -22,6 +22,14 @@ def test_score_floors_at_zero():
     assert compute_score([fnd("critical")] * 20) == 0
 
 
+def test_score_deduplicates_identical_fingerprints_only():
+    a1 = Finding("X", "t", "pii", "high", "high", "a.py", 1, "s", "why", "fix", fingerprint="fp1")
+    a2 = Finding("X", "t", "pii", "high", "high", "a.py", 1, "s", "why", "fix", fingerprint="fp1")
+    b1 = Finding("X", "t", "pii", "high", "high", "b.py", 1, "s", "why", "fix", fingerprint="fp2")
+    assert compute_score([a1, a2]) == 92
+    assert compute_score([a1, b1]) == 84
+
+
 @pytest.mark.parametrize("score,grade", [
     (100, "A"), (90, "A"), (89, "B"), (75, "B"), (74, "C"), (60, "C"),
     (59, "D"), (40, "D"), (39, "F"), (0, "F"),
