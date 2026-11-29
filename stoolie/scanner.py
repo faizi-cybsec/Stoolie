@@ -1,6 +1,7 @@
 """File walking, skip rules, ignore handling and orchestration."""
 from __future__ import annotations
 
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -87,7 +88,6 @@ def iter_files(root: Path, patterns: list[str]):
 
 
 def _walk(root: Path):
-    import os
     return os.walk(root)
 
 

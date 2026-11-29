@@ -175,7 +175,8 @@ def detect_pii(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
         for m in P.EMAIL_RE.finditer(line):
             local, _, domain = m.group().rpartition("@")
             d = domain.lower()
-            if (d in P.PLACEHOLDER_DOMAINS or d.rsplit(".", 1)[-1] in P.FILE_EXT_TLDS
+            if (any(d == pd or d.endswith("." + pd) for pd in P.PLACEHOLDER_DOMAINS)
+                    or d.rsplit(".", 1)[-1] in P.FILE_EXT_TLDS
                     or local.lower() in P.SKIP_EMAIL_LOCALS):
                 continue
             personal = d in P.PERSONAL_EMAIL_DOMAINS
@@ -373,7 +374,7 @@ CLIPBOARD_RE = re.compile(r"navigator\.clipboard\.read(?:Text)?\s*\(|\bclipboard
 
 STORE_WRITE_RE = re.compile(
     r"""(?x)
-      (?:localStorage|sessionStorage)\s*(?:\.\s*setItem\s*\(|\[[^\]]+\]\s*=(?!=)|\.(?P<prop>\w+)\s*=(?!=))
+      (?:localStorage|sessionStorage)\s*(?:\.\s*setItem\s*\(|\[["'](?P<bracket>[^"']+)["']\]\s*=(?!=)|\[[^\]]+\]\s*=(?!=)|\.(?P<prop>\w+)\s*=(?!=))
      |document\.cookie\s*=(?!=)
      |\bAsyncStorage\.setItem\s*\(
      |\.putString\s*\(
@@ -443,7 +444,7 @@ def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding
         m = STORE_WRITE_RE.search(line)
         if m:
             rest = line[m.end():]
-            key = m.group("prop") or ""
+            key = m.group("prop") or m.group("bracket") or ""
             fk = FORKEY_RE.search(rest)
             if fk:
                 key = fk.group(1)

@@ -1,0 +1,41 @@
+name: Stoolie Privacy Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Stoolie
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+
+      - name: Scan repository
+        run: |
+          stoolie scan . --format html --output "$RUNNER_TEMP/stoolie-report.html"
+          stoolie scan . --fail-on medium
+
+      - name: Upload privacy report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stoolie-privacy-report
+          path: ${{ runner.temp }}/stoolie-report.html
+          retention-days: 14

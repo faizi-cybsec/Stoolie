@@ -64,7 +64,7 @@ def test_email_company_domain_is_low():
 
 
 @pytest.mark.parametrize("text", [
-    'a = "user@example.com"', 'img = "logo@2x.png"', 'url = "git@github.com:me/repo.git"',
+    'a = "user@example.com"', 'a = "user@sub.example.com"', 'img = "logo@2x.png"', 'url = "git@github.com:me/repo.git"',
     "@decorator", 'from = "noreply@acme.io"',
 ])
 def test_email_negative(text):
@@ -270,6 +270,7 @@ def test_browser_device_apis():
 
 def test_storage_user_keys_only():
     assert "COL-STORAGE" in rules('localStorage.setItem("user_email", e)', "a.js")
+    assert "COL-STORAGE" in rules('localStorage["user_email"] = e', "a.js")
     assert "COL-STORAGE" in rules('sessionStorage.setItem("authToken", t)', "a.js")
     assert "COL-STORAGE" in rules('document.cookie = "session=abc123"', "a.js")
     assert "COL-STORAGE" in rules('prefs.setString("profile_name", n)', "a.dart")

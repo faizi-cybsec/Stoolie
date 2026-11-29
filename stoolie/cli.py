@@ -37,7 +37,10 @@ def _rmtree(path: str) -> None:
     def onerror(func, p, _exc):  # git marks pack files read-only (matters on Windows)
         os.chmod(p, stat.S_IWRITE)
         func(p)
-    shutil.rmtree(path, onerror=onerror)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=onerror)
+    else:
+        shutil.rmtree(path, onerror=onerror)
 
 
 def _clone(url: str, dest: str) -> None:
