@@ -3,6 +3,7 @@
 Every detector works on plain text lines. Nothing here executes scanned code.
 Public entry point: :func:`analyze_file`.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit
 
 from . import patterns as P
 from .inventory import load_signatures
-from .models import Finding
+from .models import Finding, strip_control
 
 DOC_EXTS = {".md", ".rst", ".txt", ".adoc"}
 MAX_LINE = 4000  # very long (minified) lines are truncated before regex work
@@ -22,87 +23,104 @@ MAX_LINE = 4000  # very long (minified) lines are truncated before regex work
 # rule id -> (title, category, why it matters, recommendation)
 CATALOG: dict[str, tuple[str, str, str, str]] = {
     "PII-EMAIL": (
-        "Hardcoded email address", "pii",
+        "Hardcoded email address",
+        "pii",
         "Email addresses in source code identify real people and live on in version history, forks and builds.",
         "Move contact details into configuration or environment variables and prefer role addresses (support@) over personal ones.",
     ),
     "PII-PHONE": (
-        "Hardcoded phone number", "pii",
+        "Hardcoded phone number",
+        "pii",
         "Phone numbers are direct personal identifiers and are easy to harvest from public repositories.",
         "Remove the number from code; load it from configuration, or use obviously fake test data.",
     ),
     "PII-CARD": (
-        "Payment card number", "pii",
+        "Payment card number",
+        "pii",
         "A Luhn-valid card number in code may be a real card. Card data in a repository breaks PCI DSS rules and enables fraud.",
         "Delete it and rewrite history if it was real. Use the payment provider's documented test numbers and never store card data yourself.",
     ),
     "PII-CNIC": (
-        "Pakistani CNIC number", "pii",
+        "Pakistani CNIC number",
+        "pii",
         "A CNIC is a national identity number. Exposure enables identity theft and SIM or bank fraud.",
         "Remove it. Use obviously fake test values and store real identity numbers only in an encrypted database.",
     ),
     "PII-IP": (
-        "Hardcoded IP address", "pii",
+        "Hardcoded IP address",
+        "pii",
         "IP addresses can identify a person or reveal infrastructure. Hardcoded ones also make privacy-preserving changes harder.",
         "Move addresses to configuration. Never commit real user IP addresses.",
     ),
     "PII-GPS": (
-        "Hardcoded GPS coordinates", "pii",
+        "Hardcoded GPS coordinates",
+        "pii",
         "Precise coordinates can pinpoint a home or workplace.",
         "Remove real coordinates from code and test data; use well-known public landmarks if you need sample data.",
     ),
     "PII-IBAN": (
-        "IBAN bank account number", "pii",
+        "IBAN bank account number",
+        "pii",
         "A valid IBAN identifies a bank account and can be used in direct-debit fraud.",
         "Remove it. Use the bank's documented sample IBANs for tests.",
     ),
     "PII-DOB": (
-        "Date of birth in sample data", "pii",
+        "Date of birth in sample data",
+        "pii",
         "Dates of birth are sensitive identifiers; real ones in test data are a leak waiting to happen.",
         "Replace with synthetic data and generate fake test dates instead of copying real records.",
     ),
     "FLOW-HTTP": (
-        "Data sent over unencrypted HTTP", "flow",
+        "Data sent over unencrypted HTTP",
+        "flow",
         "Personal data sent over plain http:// can be read or modified by anyone on the network path.",
         "Use https:// for every endpoint and enable HSTS on your own servers.",
     ),
     "COL-FORM-FIELD": (
-        "Form collects personal data", "collect",
+        "Form collects personal data",
+        "collect",
         "This form asks users for personal data. Each field is something you must justify, protect and disclose.",
         "Collect only what you need, explain why next to the field, and describe it in your privacy policy.",
     ),
     "COL-GEO": (
-        "Location access", "collect",
+        "Location access",
+        "collect",
         "Location is one of the most sensitive data types: it reveals where people live, work and travel.",
         "Ask only when needed, explain why, request coarse location if enough, and do not store or share it by default.",
     ),
     "COL-MEDIA": (
-        "Camera or microphone access", "collect",
+        "Camera or microphone access",
+        "collect",
         "Camera and microphone capture can record people and their surroundings.",
         "Request access only after a clear user action, show a recording indicator, and avoid uploading raw media.",
     ),
     "COL-CONTACTS": (
-        "Contacts access", "collect",
+        "Contacts access",
+        "collect",
         "A contact list contains personal data about people who never agreed to share it with your app.",
         "Avoid bulk contact access. If required, ask explicitly and process on the device where possible.",
     ),
     "COL-CLIPBOARD": (
-        "Clipboard read", "collect",
+        "Clipboard read",
+        "collect",
         "Clipboards often contain passwords, tokens or private messages copied from other apps.",
         "Do not read the clipboard unless the user explicitly pastes.",
     ),
     "COL-STORAGE": (
-        "User data kept in persistent storage", "collect",
+        "User data kept in persistent storage",
+        "collect",
         "Data in localStorage, cookies or preferences persists on the device and is readable by any script on the page (XSS) or by other apps.",
         "Store only what is necessary, keep tokens in HttpOnly cookies, and set expiry. Avoid saving personal data client-side.",
     ),
     "COL-ANDROID-PERM": (
-        "Sensitive Android permission", "collect",
+        "Sensitive Android permission",
+        "collect",
         "This permission gives the app access to sensitive user data, and the Play Store requires you to justify it.",
         "Remove the permission if it is not essential, or request it at runtime only when the feature is used.",
     ),
     "LOG-PII": (
-        "Possible personal data written to logs", "log",
+        "Possible personal data written to logs",
+        "log",
         "Heuristic match: logs are copied to files, dashboards and third-party tools, so personal data in them spreads widely.",
         "Log opaque IDs instead of emails, tokens, passwords or profile objects, and redact before logging.",
     ),
@@ -115,7 +133,7 @@ TRACKER_FIX = (
 
 def _snip(text: str, start: int = 0, limit: int = 100) -> str:
     """Trimmed one-line snippet, at most ``limit`` characters, centred near ``start``."""
-    window = text[(0 if start <= 60 else start - 40): start + 140]
+    window = text[(0 if start <= 60 else start - 40) : start + 140]
     s = " ".join(window.split())
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
@@ -139,23 +157,51 @@ def _mask_digits(value: str) -> str:
 
 
 def _apply_redactions(line: str, redactions: list[tuple[int, int, str]]) -> str:
+    """Apply replacements, fully starring out any spans that overlap each other."""
+    merged: list[tuple[int, int, str]] = []
+    for s, e, rep in sorted(redactions, key=lambda x: (x[0], x[1])):
+        if merged and s < merged[-1][1]:
+            ps, pe, _ = merged[-1]
+            end = max(pe, e)
+            merged[-1] = (ps, end, "*" * (end - ps))
+        else:
+            merged.append((s, e, rep))
     out = line
-    for s, e, rep in sorted(redactions, key=lambda x: x[0], reverse=True):
+    for s, e, rep in reversed(merged):
         out = out[:s] + rep + out[e:]
     return out
 
 
-def _make(rule: str, file: str, line: int, text: str, *, severity: str, confidence: str,
-          data_category: str | None = None, title: str | None = None, why: str | None = None,
-          fix: str | None = None, start: int = 0, category: str | None = None) -> Finding:
+def _make(
+    rule: str,
+    file: str,
+    line: int,
+    text: str,
+    *,
+    severity: str,
+    confidence: str,
+    data_category: str | None = None,
+    title: str | None = None,
+    why: str | None = None,
+    fix: str | None = None,
+    start: int = 0,
+    category: str | None = None,
+) -> Finding:
     meta = CATALOG.get(rule, ("", category or "pii", "", ""))
-    snippet = _snip(text, start)
+    snippet = _snip(strip_control(text), start)
     fp = hashlib.sha256(f"{rule}|{file}|{line}|{snippet}".encode()).hexdigest()[:16]
     return Finding(
-        rule_id=rule, title=title or meta[0], category=category or meta[1],
-        severity=severity, confidence=confidence, file=file, line=line,
-        snippet=snippet, explanation=why or meta[2],
-        recommendation=fix or meta[3], data_category=data_category,
+        rule_id=rule,
+        title=title or meta[0],
+        category=category or meta[1],
+        severity=severity,
+        confidence=confidence,
+        file=file,
+        line=line,
+        snippet=snippet,
+        explanation=why or meta[2],
+        recommendation=fix or meta[3],
+        data_category=data_category,
         fingerprint=fp,
     )
 
@@ -165,127 +211,195 @@ def _overlaps(span: tuple[int, int], used: list[tuple[int, int]]) -> bool:
 
 
 # =========================================================== 1. personal data
-def detect_pii(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
-    out: list[Finding] = []
-    doc = ext in DOC_EXTS
-    for n, raw in enumerate(lines, 1):
-        line = raw[:MAX_LINE]
-        used: list[tuple[int, int]] = []
-        redactions: list[tuple[int, int, str]] = []
-        pending: list[tuple[str, int, dict]] = []
+def scan_pii_line(raw: str) -> tuple[str, list[tuple[str, int, dict]]]:
+    """Find personal data on one line.
 
-        for m in P.CARD_RE.finditer(line):
-            brand = P.is_card_number(m.group())
-            if brand:
-                redactions.append((m.start(), m.end(), _mask(m.group())))
-                pending.append(("PII-CARD", m.start(), {
-                    "severity": "critical", "confidence": "high",
-                    "data_category": "Financial data",
-                    "title": f"{brand} card number (Luhn-valid)",
-                }))
-                used.append(m.span())
-        for m in P.CNIC_RE.finditer(line):
-            redactions.append((m.start(), m.end(), _mask(m.group(), 1)))
-            pending.append(("PII-CNIC", m.start(), {
-                "severity": "high", "confidence": "high",
-                "data_category": "Device & identifiers",
-            }))
+    Returns the redacted line plus (rule, start, finding arguments) for each hit.
+    """
+    line = raw[:MAX_LINE]
+    used: list[tuple[int, int]] = []
+    redactions: list[tuple[int, int, str]] = []
+    pending: list[tuple[str, int, dict]] = []
+
+    for m in P.CARD_RE.finditer(line):
+        brand = P.is_card_number(m.group())
+        if brand:
+            redactions.append((m.start(), m.end(), _mask(m.group())))
+            pending.append(
+                (
+                    "PII-CARD",
+                    m.start(),
+                    {
+                        "severity": "critical",
+                        "confidence": "high",
+                        "data_category": "Financial data",
+                        "title": f"{brand} card number (Luhn-valid)",
+                    },
+                )
+            )
             used.append(m.span())
-        for m in P.IBAN_RE.finditer(line):
-            if P.iban_ok(m.group()) and not _overlaps(m.span(), used):
-                redactions.append((m.start(), m.end(), _mask(m.group())))
-                pending.append(("PII-IBAN", m.start(), {
-                    "severity": "high", "confidence": "high",
-                    "data_category": "Financial data",
-                }))
-                used.append(m.span())
-        if not doc:
-            for m in P.EMAIL_RE.finditer(line):
-                local, _, domain = m.group().rpartition("@")
-                d = domain.lower()
-                if (any(d == pd or d.endswith("." + pd) for pd in P.PLACEHOLDER_DOMAINS)
-                        or d.rsplit(".", 1)[-1] in P.FILE_EXT_TLDS
-                        or local.lower() in P.SKIP_EMAIL_LOCALS):
-                    continue
-                personal = d in P.PERSONAL_EMAIL_DOMAINS
-                redactions.append((m.start(), m.end(), _mask_email(m.group())))
-                pending.append(("PII-EMAIL", m.start(), {
+    for m in P.CNIC_RE.finditer(line):
+        redactions.append((m.start(), m.end(), _mask(m.group(), 1)))
+        pending.append(
+            (
+                "PII-CNIC",
+                m.start(),
+                {
+                    "severity": "high",
+                    "confidence": "high",
+                    "data_category": "Device & identifiers",
+                },
+            )
+        )
+        used.append(m.span())
+    for m in P.IBAN_RE.finditer(line):
+        if P.iban_ok(m.group()) and not _overlaps(m.span(), used):
+            redactions.append((m.start(), m.end(), _mask(m.group())))
+            pending.append(
+                (
+                    "PII-IBAN",
+                    m.start(),
+                    {
+                        "severity": "high",
+                        "confidence": "high",
+                        "data_category": "Financial data",
+                    },
+                )
+            )
+            used.append(m.span())
+    for m in P.EMAIL_RE.finditer(line):
+        local, _, domain = m.group().rpartition("@")
+        d = domain.lower()
+        if (
+            any(d == pd or d.endswith("." + pd) for pd in P.PLACEHOLDER_DOMAINS)
+            or d.rsplit(".", 1)[-1] in P.FILE_EXT_TLDS
+            or local.lower() in P.SKIP_EMAIL_LOCALS
+        ):
+            continue
+        personal = d in P.PERSONAL_EMAIL_DOMAINS
+        used.append(m.span())
+        redactions.append((m.start(), m.end(), _mask_email(m.group())))
+        pending.append(
+            (
+                "PII-EMAIL",
+                m.start(),
+                {
                     "severity": "medium" if personal else "low",
                     "confidence": "high" if personal else "medium",
                     "data_category": "Contact data",
-                }))
-            for pat in P.PHONE_PATTERNS:
-                for m in pat.finditer(line):
-                    if _overlaps(m.span(), used):
-                        continue
-                    used.append(m.span())
-                    redactions.append((m.start(), m.end(), _mask(m.group(), 2)))
-                    pending.append(("PII-PHONE", m.start(), {
-                        "severity": "medium", "confidence": "medium",
+                },
+            )
+        )
+    for pat in P.PHONE_PATTERNS:
+        for m in pat.finditer(line):
+            if _overlaps(m.span(), used):
+                continue
+            used.append(m.span())
+            redactions.append((m.start(), m.end(), _mask(m.group(), 2)))
+            pending.append(
+                (
+                    "PII-PHONE",
+                    m.start(),
+                    {
+                        "severity": "medium",
+                        "confidence": "medium",
                         "data_category": "Contact data",
-                    }))
-            for m in P.IP_RE.finditer(line):
-                if _overlaps(m.span(), used):
-                    continue
-                kind = P.classify_ip(m.group(), line[max(0, m.start() - 24): m.start()])
-                if kind:
-                    used.append(m.span())
-                    redactions.append((m.start(), m.end(), _mask_digits(m.group())))
-                    pending.append(("PII-IP", m.start(), {
+                    },
+                )
+            )
+    for m in P.IP_RE.finditer(line):
+        if _overlaps(m.span(), used):
+            continue
+        kind = P.classify_ip(m.group(), line[max(0, m.start() - 24) : m.start()])
+        if kind:
+            used.append(m.span())
+            redactions.append((m.start(), m.end(), _mask_digits(m.group())))
+            pending.append(
+                (
+                    "PII-IP",
+                    m.start(),
+                    {
                         "severity": "medium" if kind == "public" else "low",
-                        "confidence": "medium", "data_category": "Device & identifiers",
+                        "confidence": "medium",
+                        "data_category": "Device & identifiers",
                         "title": f"Hardcoded {kind} IP address",
-                    }))
-            gps_hit = False
-            for m in P.GPS_PAIR_RE.finditer(line):
-                lat, lon = m.group(1), m.group(2)
-                if P.gps_in_range(lat, lon) and not (lat.lstrip("+-").startswith("0.") and lon.lstrip("+-").startswith("0.")):
-                    redactions.append((m.start(1), m.end(1), _mask_digits(lat)))
-                    redactions.append((m.start(2), m.end(2), _mask_digits(lon)))
-                    pending.append(("PII-GPS", m.start(), {
-                        "severity": "medium", "confidence": "medium",
+                    },
+                )
+            )
+    gps_hit = False
+    graphics = P.GRAPHICS_CTX_RE.search(line)
+    for m in [] if graphics else P.GPS_PAIR_RE.finditer(line):
+        lat, lon = m.group(1), m.group(2)
+        if P.gps_in_range(lat, lon) and not (lat.lstrip("+-").startswith("0.") and lon.lstrip("+-").startswith("0.")):
+            redactions.append((m.start(1), m.end(1), _mask_digits(lat)))
+            redactions.append((m.start(2), m.end(2), _mask_digits(lon)))
+            pending.append(
+                (
+                    "PII-GPS",
+                    m.start(),
+                    {
+                        "severity": "medium",
+                        "confidence": "medium",
                         "data_category": "Location",
-                    }))
-                    gps_hit = True
-            if not gps_hit:
-                mk = P.GPS_KEYED_RE.search(line)
-                if mk and P.gps_in_range(mk.group(1), mk.group(2)):
-                    redactions.append((mk.start(1), mk.end(1), _mask_digits(mk.group(1))))
-                    redactions.append((mk.start(2), mk.end(2), _mask_digits(mk.group(2))))
-                    pending.append(("PII-GPS", mk.start(), {
-                        "severity": "medium", "confidence": "medium",
+                    },
+                )
+            )
+            gps_hit = True
+    if not gps_hit:
+        for mk in P.GPS_KEYED_RE.finditer(line):
+            if not P.gps_in_range(mk.group(1), mk.group(2)):
+                continue
+            redactions.append((mk.start(1), mk.end(1), _mask_digits(mk.group(1))))
+            redactions.append((mk.start(2), mk.end(2), _mask_digits(mk.group(2))))
+            pending.append(
+                (
+                    "PII-GPS",
+                    mk.start(),
+                    {
+                        "severity": "medium",
+                        "confidence": "medium",
                         "data_category": "Location",
-                    }))
-            md = P.DOB_RE.search(line)
-            if md:
-                redactions.append((md.start(1), md.end(1), _mask_digits(md.group(1))))
-                pending.append(("PII-DOB", md.start(), {
-                    "severity": "medium", "confidence": "medium",
-                    "data_category": "Contact data",
-                }))
-            else:
-                md = P.DOB_CALL_RE.search(line)
-                if md:
-                    end_paren = line.find(")", md.start(1))
-                    end_idx = end_paren if end_paren != -1 else md.end(1)
-                    redactions.append((md.start(1), end_idx, _mask_digits(line[md.start(1):end_idx])))
-                    pending.append(("PII-DOB", md.start(), {
-                        "severity": "medium", "confidence": "medium",
-                        "data_category": "Contact data",
-                    }))
+                    },
+                )
+            )
+    dob_args = {"severity": "medium", "confidence": "medium", "data_category": "Contact data"}
+    for md in P.DOB_RE.finditer(line):
+        redactions.append((md.start(1), md.end(1), _mask_digits(md.group(1))))
+        pending.append(("PII-DOB", md.start(), dob_args))
+    for md in P.DOB_CALL_RE.finditer(line):
+        end_paren = line.find(")", md.start(1))
+        end_idx = end_paren if end_paren != -1 else md.end(1)
+        redactions.append((md.start(1), end_idx, _mask_digits(line[md.start(1) : end_idx])))
+        pending.append(("PII-DOB", md.start(), dob_args))
 
-        if pending:
-            shown = _apply_redactions(line, redactions)
-            for rule, start, kwargs in pending:
-                out.append(_make(rule, rel, n, shown, start=start, **kwargs))
-    return out
+    return _apply_redactions(line, redactions), pending
+
+
+def detect_pii(rel: str, scanned: list[tuple[str, list[tuple[str, int, dict]]]]) -> list[Finding]:
+    return [
+        _make(rule, rel, n, shown, start=start, **kwargs)
+        for n, (shown, pending) in enumerate(scanned, 1)
+        for rule, start, kwargs in pending
+    ]
 
 
 # ================================================================ 2. trackers
 MANIFESTS = {
-    "package.json", "requirements.txt", "pyproject.toml", "pipfile", "build.gradle",
-    "build.gradle.kts", "pubspec.yaml", "podfile", "go.mod", "composer.json", "gemfile",
-    "cargo.toml", "setup.py", "setup.cfg", "pom.xml",
+    "package.json",
+    "requirements.txt",
+    "pyproject.toml",
+    "pipfile",
+    "build.gradle",
+    "build.gradle.kts",
+    "pubspec.yaml",
+    "podfile",
+    "go.mod",
+    "composer.json",
+    "gemfile",
+    "cargo.toml",
+    "setup.py",
+    "setup.cfg",
+    "pom.xml",
 }
 IMPORT_CTX_RE = re.compile(r"\b(import|from|require|use|implementation|api|compile|pod|gem|include)\b", re.I)
 
@@ -317,7 +431,7 @@ def _remember(found: dict, tracker: dict, n: int, line: str, start: int, conf: s
         found[tracker["id"]] = (old[0], old[1], old[2], old[3], "high")
 
 
-def detect_trackers(rel: str, lines: list[str]) -> list[Finding]:
+def detect_trackers(rel: str, lines: list[str], shown: list[str] | None = None) -> list[Finding]:
     total, host_map, pkg_map, mark_map, host_re, pkg_re, mark_re = _tracker_index()
     manifest = _base_name(rel) in MANIFESTS
     found: dict[str, tuple[dict, int, str, int, str]] = {}
@@ -343,10 +457,22 @@ def detect_trackers(rel: str, lines: list[str]) -> list[Finding]:
         )
         if t["replay"]:
             why += " Session-replay tools can record what users see and type, including sensitive form fields."
-        out.append(_make(
-            "TRK-" + t["id"].upper(), rel, n, line, severity="high" if t["replay"] else "medium",
-            confidence=conf, data_category="Behavioural/analytics", title=f"{t['name']} detected",
-            why=why, fix=TRACKER_FIX.format(name=t["name"]), start=start, category="tracker"))
+        out.append(
+            _make(
+                "TRK-" + t["id"].upper(),
+                rel,
+                n,
+                shown[n - 1] if shown else scan_pii_line(line)[0],
+                severity="high" if t["replay"] else "medium",
+                confidence=conf,
+                data_category="Behavioural/analytics",
+                title=f"{t['name']} detected",
+                why=why,
+                fix=TRACKER_FIX.format(name=t["name"]),
+                start=start,
+                category="tracker",
+            )
+        )
     return out
 
 
@@ -418,7 +544,7 @@ def _classify_http_flow(context: str, host: str) -> tuple[str, str]:
     )
 
 
-def detect_flows(rel: str, lines: list[str]) -> tuple[list[Finding], list[dict]]:
+def detect_flows(rel: str, lines: list[str], shown: list[str] | None = None) -> tuple[list[Finding], list[dict]]:
     findings: list[Finding] = []
     records: list[dict] = []
     recorded: set[tuple[int, str]] = set()
@@ -439,11 +565,7 @@ def detect_flows(rel: str, lines: list[str]) -> tuple[list[Finding], list[dict]]
         candidate_lines: list[tuple[int, str]] = [(n, line)]
         paren_balance = line.count("(") - line.count(")")
         stripped = line.rstrip()
-        continues = (
-            bool(open_tag)
-            or paren_balance > 0
-            or stripped.endswith(("=", ":", ",", "\\", "+"))
-        )
+        continues = bool(open_tag) or paren_balance > 0 or stripped.endswith(("=", ":", ",", "\\", "+"))
         if continues:
             for offset in range(1, FLOW_WINDOW + 1):
                 if idx + offset >= total:
@@ -473,16 +595,33 @@ def detect_flows(rel: str, lines: list[str]) -> tuple[list[Finding], list[dict]]
                 except ValueError:
                     continue
                 host = (parts.hostname or "").lower()
-                if (not host or "." not in host or "$" in host or "{" in host or LOCAL_HOST_RE.search(host)
-                        or any(host == d or host.endswith("." + d) for d in SKIP_FLOW_DOMAINS)):
+                if (
+                    not host
+                    or "." not in host
+                    or "$" in host
+                    or "{" in host
+                    or LOCAL_HOST_RE.search(host)
+                    or any(host == d or host.endswith("." + d) for d in SKIP_FLOW_DOMAINS)
+                ):
                     continue
                 insecure = url.lower().startswith("http://")
                 records.append({"domain": host, "url": url, "file": rel, "line": ln_num, "insecure": insecure})
                 if insecure:
                     title, why = _classify_http_flow(flow_context, host)
-                    findings.append(_make("FLOW-HTTP", rel, ln_num, ln_text, severity="high",
-                                          confidence="high" if is_call_ctx else "medium", start=start,
-                                          title=title, why=why))
+                    safe = shown[ln_num - 1] if shown else scan_pii_line(ln_text)[0]
+                    findings.append(
+                        _make(
+                            "FLOW-HTTP",
+                            rel,
+                            ln_num,
+                            safe,
+                            severity="high",
+                            confidence="high" if is_call_ctx else "medium",
+                            start=start,
+                            title=title,
+                            why=why,
+                        )
+                    )
     return findings, records
 
 
@@ -499,14 +638,44 @@ LABEL_TEXT_RE = re.compile(r"(?i)<label\b[^>]*>\s*([^<]{2,40}?)\s*</label>")
 # kind -> (regex on attribute text, severity, data category, human label)
 FIELD_KINDS = [
     ("ssn", re.compile(r"(?i)\bssn\b|social[_ -]?security"), "high", "Device & identifiers", "SSN"),
-    ("cnic", re.compile(r"(?i)\bcnic\b|national[_ -]?id|\bnic[_ -]?(?:no|number)\b"), "high", "Device & identifiers", "CNIC / national ID"),
+    (
+        "cnic",
+        re.compile(r"(?i)\bcnic\b|national[_ -]?id|\bnic[_ -]?(?:no|number)\b"),
+        "high",
+        "Device & identifiers",
+        "CNIC / national ID",
+    ),
     ("password", re.compile(r"(?i)password|passwd|\bpwd\b|passcode"), "medium", "Device & identifiers", "password"),
-    ("dob", re.compile(r"(?i)\bdob\b|date[_ -]?of[_ -]?birth|birth[_ -]?date|birthday|\bbirth\b"), "medium", "Contact data", "date of birth"),
+    (
+        "dob",
+        re.compile(r"(?i)\bdob\b|date[_ -]?of[_ -]?birth|birth[_ -]?date|birthday|\bbirth\b"),
+        "medium",
+        "Contact data",
+        "date of birth",
+    ),
     ("email", re.compile(r"(?i)e[-_ ]?mail"), "medium", "Contact data", "email address"),
-    ("phone", re.compile(r"(?i)phone|mobile|\btel\b|telephone|contact[_ -]?number"), "medium", "Contact data", "phone number"),
-    ("address", re.compile(r"(?i)address|street|postcode|postal|zip[_ -]?code"), "medium", "Contact data", "postal address"),
+    (
+        "phone",
+        re.compile(r"(?i)phone|mobile|\btel\b|telephone|contact[_ -]?number"),
+        "medium",
+        "Contact data",
+        "phone number",
+    ),
+    (
+        "address",
+        re.compile(r"(?i)address|street|postcode|postal|zip[_ -]?code"),
+        "medium",
+        "Contact data",
+        "postal address",
+    ),
     ("location", re.compile(r"(?i)\blocation\b|\bcity\b|latitude|longitude|\bgps\b"), "medium", "Location", "location"),
-    ("name", re.compile(r"(?i)^(?:name|full[_ -]?name|first[_ -]?name|last[_ -]?name|surname|given[_ -]?name)$"), "low", "Contact data", "name"),
+    (
+        "name",
+        re.compile(r"(?i)^(?:name|full[_ -]?name|first[_ -]?name|last[_ -]?name|surname|given[_ -]?name)$"),
+        "low",
+        "Contact data",
+        "name",
+    ),
 ]
 
 GEO_RE = re.compile(
@@ -515,7 +684,9 @@ GEO_RE = re.compile(
 )
 MEDIA_RE = re.compile(r"\bgetUserMedia\s*\(|\bgetDisplayMedia\s*\(")
 CONTACTS_RE = re.compile(r"navigator\.contacts|ContactsContract|CNContactStore|contacts_service|FlutterContacts")
-CLIPBOARD_RE = re.compile(r"navigator\.clipboard\.read(?:Text)?\s*\(|\bclipboard\.read\s*\(|getPrimaryClip|UIPasteboard\.general\.string")
+CLIPBOARD_RE = re.compile(
+    r"navigator\.clipboard\.read(?:Text)?\s*\(|\bclipboard\.read\s*\(|getPrimaryClip|UIPasteboard\.general\.string"
+)
 
 STORE_WRITE_RE = re.compile(
     r"""(?x)
@@ -554,7 +725,9 @@ ANDROID_PERMS = {
 ANDROID_PERM_RE = re.compile(r"android\.permission\.([A-Z_]+)")
 
 
-def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
+def detect_collection(rel: str, lines: list[str], ext: str = "", shown: list[str] | None = None) -> list[Finding]:
+    if shown is None:
+        shown = [scan_pii_line(ln)[0] for ln in lines]
     out: list[Finding] = []
     if ext in DOC_EXTS:
         return out
@@ -565,7 +738,8 @@ def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding
         tag_m = FIELD_TAG_RE.search(line)
         if tag_m:
             tag_text = line
-            if ">" not in line[tag_m.start():]:
+            safe_tag = shown[n - 1]
+            if ">" not in line[tag_m.start() :]:
                 parts = [line]
                 for offset in range(1, 8):
                     if (n - 1) + offset >= len(lines):
@@ -575,6 +749,7 @@ def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding
                     if ">" in nxt:
                         break
                 tag_text = " ".join(parts)
+                safe_tag = " ".join([shown[n - 1]] + [s.strip() for s in shown[n : n - 1 + len(parts)]])
             seen_kinds: set[str] = set()
             values = [next(g for g in m.groups()[1:] if g is not None) for m in ATTR_RE.finditer(tag_text)]
             values += [m.group(1) for m in LABEL_TEXT_RE.finditer(tag_text)]
@@ -582,8 +757,18 @@ def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding
                 if kind in seen_kinds or not any(rx.search(v.strip()) for v in values):
                     continue
                 seen_kinds.add(kind)
-                out.append(_make("COL-FORM-FIELD", rel, n, tag_text, severity=sev, confidence="medium",
-                                 data_category=dcat, title=f"Form field collects {label}"))
+                out.append(
+                    _make(
+                        "COL-FORM-FIELD",
+                        rel,
+                        n,
+                        safe_tag,
+                        severity=sev,
+                        confidence="medium",
+                        data_category=dcat,
+                        title=f"Form field collects {label}",
+                    )
+                )
 
         # -- browser / device APIs
         for rx, rule, sev, dcat, title in (
@@ -594,13 +779,24 @@ def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding
         ):
             m = rx.search(line)
             if m:
-                out.append(_make(rule, rel, n, line, severity=sev, confidence="high",
-                                 data_category=dcat, title=title, start=m.start()))
+                out.append(
+                    _make(
+                        rule,
+                        rel,
+                        n,
+                        shown[n - 1],
+                        severity=sev,
+                        confidence="high",
+                        data_category=dcat,
+                        title=title,
+                        start=m.start(),
+                    )
+                )
 
         # -- persistent storage of user-ish keys
         m = STORE_WRITE_RE.search(line)
         if m:
-            rest = line[m.end():]
+            rest = line[m.end() :]
             key = m.group("prop") or m.group("bracket") or ""
             fk = FORKEY_RE.search(rest)
             if fk:
@@ -615,9 +811,19 @@ def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding
                     sev, dcat = "medium", "Location" if "location" in key.lower() else "Contact data"
                 else:
                     sev, dcat = "low", "Contact data"
-                out.append(_make("COL-STORAGE", rel, n, line, severity=sev, confidence="medium",
-                                 data_category=dcat, start=m.start(),
-                                 title=f'User data stored under key "{key[:40]}"'))
+                out.append(
+                    _make(
+                        "COL-STORAGE",
+                        rel,
+                        n,
+                        shown[n - 1],
+                        severity=sev,
+                        confidence="medium",
+                        data_category=dcat,
+                        start=m.start(),
+                        title=f'User data stored under key "{scan_pii_line(key)[0][:40]}"',
+                    )
+                )
 
         # -- Android manifest permissions
         if "uses-permission" in line:
@@ -625,9 +831,19 @@ def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding
                 info = ANDROID_PERMS.get(pm.group(1))
                 if info:
                     label, sev, dcat = info
-                    out.append(_make("COL-ANDROID-PERM", rel, n, line, severity=sev, confidence="high",
-                                     data_category=dcat, start=pm.start(),
-                                     title=f"Android permission: {label}"))
+                    out.append(
+                        _make(
+                            "COL-ANDROID-PERM",
+                            rel,
+                            n,
+                            shown[n - 1],
+                            severity=sev,
+                            confidence="high",
+                            data_category=dcat,
+                            start=pm.start(),
+                            title=f"Android permission: {label}",
+                        )
+                    )
     return out
 
 
@@ -641,10 +857,56 @@ LOG_CALL_RE = re.compile(
 )
 STRING_TOKEN_RE = re.compile(r"""(?:[fFbBrRuU]{0,2})("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)""")
 BRACE_RE = re.compile(r"\$?\{([^{}]*)\}")
-SENSITIVE_RE = re.compile(
-    r"(?i)\w*(?:user|email|password|passwd|token|phone|address|profile|secret|ssn|cnic|credit|dob|card)\w*"
-)
+IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+SENSITIVE_WORDS = {
+    "user",
+    "users",
+    "email",
+    "emails",
+    "password",
+    "passwords",
+    "passwd",
+    "token",
+    "tokens",
+    "phone",
+    "address",
+    "addresses",
+    "profile",
+    "profiles",
+    "secret",
+    "secrets",
+    "ssn",
+    "cnic",
+    "credit",
+    "dob",
+    "card",
+    "cards",
+    "username",
+    "userid",
+    "userdata",
+    "userinfo",
+    "useremail",
+    "emailaddress",
+    "phonenumber",
+    "cardnumber",
+    "creditcard",
+    "authtoken",
+    "accesstoken",
+    "refreshtoken",
+}
+# "user_count" or "cardTotal" describe a number, not the data itself.
+AGGREGATE_WORDS = {"count", "counts", "total", "length", "len", "size"}
 STRONG_LOG_RE = re.compile(r"(?i)password|passwd|token|secret|ssn|cnic|credit|card")
+
+
+def _sensitive_identifier(code: str) -> str | None:
+    """Return the first identifier containing a sensitive whole word (snake_case or camelCase)."""
+    for m in IDENT_RE.finditer(code):
+        words = [w.lower() for w in WORD_RE.findall(m.group())]
+        if words and words[-1] not in AGGREGATE_WORDS and SENSITIVE_WORDS.intersection(words):
+            return m.group()
+    return None
 
 
 def _outside_literals(args: str) -> str:
@@ -653,13 +915,15 @@ def _outside_literals(args: str) -> str:
     ``print("Enter your email")`` is a prompt, not a leak, but
     ``print(f"user={user.email}")`` and ``console.log(user)`` are.
     """
+
     def repl(m: re.Match) -> str:
         inner = m.group(1)[1:-1]
         return " ".join(BRACE_RE.findall(inner)) if "{" in inner else ""
+
     return STRING_TOKEN_RE.sub(repl, args)
 
 
-def detect_logs(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
+def detect_logs(rel: str, lines: list[str], ext: str = "", shown: list[str] | None = None) -> list[Finding]:
     out: list[Finding] = []
     if ext in DOC_EXTS:
         return out
@@ -668,15 +932,24 @@ def detect_logs(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
         m = LOG_CALL_RE.search(line)
         if not m:
             continue
-        hit = SENSITIVE_RE.search(_outside_literals(line[m.end():]))
+        hit = _sensitive_identifier(_outside_literals(line[m.end() :]))
         if not hit:
             continue
-        strong = bool(STRONG_LOG_RE.search(hit.group()))
-        out.append(_make(
-            "LOG-PII", rel, n, line, severity="medium" if strong else "low",
-            confidence="medium" if strong else "low", start=m.start(),
-            data_category="Device & identifiers" if strong else "Contact data",
-            title=f'Possible personal data in log call ("{hit.group()[:30]}")'))
+        strong = bool(STRONG_LOG_RE.search(hit))
+        safe = shown[n - 1] if shown else scan_pii_line(line)[0]
+        out.append(
+            _make(
+                "LOG-PII",
+                rel,
+                n,
+                safe,
+                severity="medium" if strong else "low",
+                confidence="medium" if strong else "low",
+                start=m.start(),
+                data_category="Device & identifiers" if strong else "Contact data",
+                title=f'Possible personal data in log call ("{hit[:30]}")',
+            )
+        )
     return out
 
 
@@ -685,11 +958,13 @@ def analyze_file(rel: str, text: str) -> tuple[list[Finding], list[dict]]:
     """Run every detector on one file. Returns (findings, third-party records)."""
     ext = PurePosixPath(rel).suffix.lower()
     lines = text.splitlines()
+    scanned = [scan_pii_line(line) for line in lines]
+    shown = [safe for safe, _ in scanned]  # every snippet is built from these redacted lines
     findings: list[Finding] = []
-    findings += detect_pii(rel, lines, ext)
-    findings += detect_trackers(rel, lines)
-    flow_findings, records = detect_flows(rel, lines)
+    findings += detect_pii(rel, scanned)
+    findings += detect_trackers(rel, lines, shown)
+    flow_findings, records = detect_flows(rel, lines, shown)
     findings += flow_findings
-    findings += detect_collection(rel, lines, ext)
-    findings += detect_logs(rel, lines, ext)
+    findings += detect_collection(rel, lines, ext, shown)
+    findings += detect_logs(rel, lines, ext, shown)
     return findings, records
