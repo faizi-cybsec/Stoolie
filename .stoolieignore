@@ -1,0 +1,6 @@
+# Stoolie scanning its own repo: skip fixtures, signature data and the rule definitions
+# (detectors.py contains the very API names it searches for).
+tests/
+samples/
+stoolie/data/
+stoolie/detectors.py

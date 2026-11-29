@@ -1,0 +1,537 @@
+"""The five detector groups: pii, tracker, flow, collect and log.
+
+Every detector works on plain text lines. Nothing here executes scanned code.
+Public entry point: :func:`analyze_file`.
+"""
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from pathlib import PurePosixPath
+from urllib.parse import urlsplit
+
+from . import patterns as P
+from .inventory import load_signatures
+from .models import Finding
+
+DOC_EXTS = {".md", ".rst", ".txt", ".adoc"}
+MAX_LINE = 4000  # very long (minified) lines are truncated before regex work
+
+# --------------------------------------------------------------- rule catalog
+# rule id -> (title, category, why it matters, recommendation)
+CATALOG: dict[str, tuple[str, str, str, str]] = {
+    "PII-EMAIL": (
+        "Hardcoded email address", "pii",
+        "Email addresses in source code identify real people and live on in version history, forks and builds.",
+        "Move contact details into configuration or environment variables and prefer role addresses (support@) over personal ones.",
+    ),
+    "PII-PHONE": (
+        "Hardcoded phone number", "pii",
+        "Phone numbers are direct personal identifiers and are easy to harvest from public repositories.",
+        "Remove the number from code; load it from configuration, or use obviously fake test data.",
+    ),
+    "PII-CARD": (
+        "Payment card number", "pii",
+        "A Luhn-valid card number in code may be a real card. Card data in a repository breaks PCI DSS rules and enables fraud.",
+        "Delete it and rewrite history if it was real. Use the payment provider's documented test numbers and never store card data yourself.",
+    ),
+    "PII-CNIC": (
+        "Pakistani CNIC number", "pii",
+        "A CNIC is a national identity number. Exposure enables identity theft and SIM or bank fraud.",
+        "Remove it. Use obviously fake test values and store real identity numbers only in an encrypted database.",
+    ),
+    "PII-IP": (
+        "Hardcoded IP address", "pii",
+        "IP addresses can identify a person or reveal infrastructure. Hardcoded ones also make privacy-preserving changes harder.",
+        "Move addresses to configuration. Never commit real user IP addresses.",
+    ),
+    "PII-GPS": (
+        "Hardcoded GPS coordinates", "pii",
+        "Precise coordinates can pinpoint a home or workplace.",
+        "Remove real coordinates from code and test data; use well-known public landmarks if you need sample data.",
+    ),
+    "PII-IBAN": (
+        "IBAN bank account number", "pii",
+        "A valid IBAN identifies a bank account and can be used in direct-debit fraud.",
+        "Remove it. Use the bank's documented sample IBANs for tests.",
+    ),
+    "PII-DOB": (
+        "Date of birth in sample data", "pii",
+        "Dates of birth are sensitive identifiers; real ones in test data are a leak waiting to happen.",
+        "Replace with synthetic data and generate fake test dates instead of copying real records.",
+    ),
+    "FLOW-HTTP": (
+        "Data sent over unencrypted HTTP", "flow",
+        "Personal data sent over plain http:// can be read or modified by anyone on the network path.",
+        "Use https:// for every endpoint and enable HSTS on your own servers.",
+    ),
+    "COL-FORM-FIELD": (
+        "Form collects personal data", "collect",
+        "This form asks users for personal data. Each field is something you must justify, protect and disclose.",
+        "Collect only what you need, explain why next to the field, and describe it in your privacy policy.",
+    ),
+    "COL-GEO": (
+        "Location access", "collect",
+        "Location is one of the most sensitive data types: it reveals where people live, work and travel.",
+        "Ask only when needed, explain why, request coarse location if enough, and do not store or share it by default.",
+    ),
+    "COL-MEDIA": (
+        "Camera or microphone access", "collect",
+        "Camera and microphone capture can record people and their surroundings.",
+        "Request access only after a clear user action, show a recording indicator, and avoid uploading raw media.",
+    ),
+    "COL-CONTACTS": (
+        "Contacts access", "collect",
+        "A contact list contains personal data about people who never agreed to share it with your app.",
+        "Avoid bulk contact access. If required, ask explicitly and process on the device where possible.",
+    ),
+    "COL-CLIPBOARD": (
+        "Clipboard read", "collect",
+        "Clipboards often contain passwords, tokens or private messages copied from other apps.",
+        "Do not read the clipboard unless the user explicitly pastes.",
+    ),
+    "COL-STORAGE": (
+        "User data kept in persistent storage", "collect",
+        "Data in localStorage, cookies or preferences persists on the device and is readable by any script on the page (XSS) or by other apps.",
+        "Store only what is necessary, keep tokens in HttpOnly cookies, and set expiry. Avoid saving personal data client-side.",
+    ),
+    "COL-ANDROID-PERM": (
+        "Sensitive Android permission", "collect",
+        "This permission gives the app access to sensitive user data, and the Play Store requires you to justify it.",
+        "Remove the permission if it is not essential, or request it at runtime only when the feature is used.",
+    ),
+    "LOG-PII": (
+        "Possible personal data written to logs", "log",
+        "Heuristic match: logs are copied to files, dashboards and third-party tools, so personal data in them spreads widely.",
+        "Log opaque IDs instead of emails, tokens, passwords or profile objects, and redact before logging.",
+    ),
+}
+TRACKER_FIX = (
+    "Disclose {name} in your privacy policy, load it only after consent, mask sensitive inputs, "
+    "or remove it if you do not need it."
+)
+
+
+def _snip(text: str, start: int = 0, limit: int = 100) -> str:
+    """Trimmed one-line snippet, at most ``limit`` characters, centred near ``start``."""
+    window = text[(0 if start <= 60 else start - 40): start + 140]
+    s = " ".join(window.split())
+    return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+def _mask(value: str, keep: int = 4) -> str:
+    """Replace all but the last ``keep`` digits/letters with ``*`` (keeps separators)."""
+    idx = [i for i, c in enumerate(value) if c.isalnum()]
+    hide = set(idx[:-keep]) if keep else set(idx)
+    return "".join("*" if i in hide else c for i, c in enumerate(value))
+
+
+def _make(rule: str, file: str, line: int, text: str, *, severity: str, confidence: str,
+          data_category: str | None = None, title: str | None = None, why: str | None = None,
+          fix: str | None = None, start: int = 0, category: str | None = None) -> Finding:
+    meta = CATALOG.get(rule, ("", category or "pii", "", ""))
+    return Finding(
+        rule_id=rule, title=title or meta[0], category=category or meta[1],
+        severity=severity, confidence=confidence, file=file, line=line,
+        snippet=_snip(text, start), explanation=why or meta[2],
+        recommendation=fix or meta[3], data_category=data_category,
+    )
+
+
+def _overlaps(span: tuple[int, int], used: list[tuple[int, int]]) -> bool:
+    return any(span[0] < u[1] and u[0] < span[1] for u in used)
+
+
+# =========================================================== 1. personal data
+def detect_pii(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
+    out: list[Finding] = []
+    doc = ext in DOC_EXTS
+    for n, raw in enumerate(lines, 1):
+        line = raw[:MAX_LINE]
+        used: list[tuple[int, int]] = []
+
+        for m in P.CARD_RE.finditer(line):
+            brand = P.is_card_number(m.group())
+            if brand:
+                shown = line[: m.start()] + _mask(m.group()) + line[m.end():]
+                out.append(_make("PII-CARD", rel, n, shown, severity="critical", confidence="high",
+                                 data_category="Financial data", start=m.start(),
+                                 title=f"{brand} card number (Luhn-valid)"))
+                used.append(m.span())
+        for m in P.CNIC_RE.finditer(line):
+            shown = line[: m.start()] + _mask(m.group(), 1) + line[m.end():]
+            out.append(_make("PII-CNIC", rel, n, shown, severity="high", confidence="high",
+                             data_category="Device & identifiers", start=m.start()))
+            used.append(m.span())
+        for m in P.IBAN_RE.finditer(line):
+            if P.iban_ok(m.group()) and not _overlaps(m.span(), used):
+                shown = line[: m.start()] + _mask(m.group()) + line[m.end():]
+                out.append(_make("PII-IBAN", rel, n, shown, severity="high", confidence="high",
+                                 data_category="Financial data", start=m.start()))
+                used.append(m.span())
+        if doc:
+            continue
+
+        for m in P.EMAIL_RE.finditer(line):
+            local, _, domain = m.group().rpartition("@")
+            d = domain.lower()
+            if (d in P.PLACEHOLDER_DOMAINS or d.rsplit(".", 1)[-1] in P.FILE_EXT_TLDS
+                    or local.lower() in P.SKIP_EMAIL_LOCALS):
+                continue
+            personal = d in P.PERSONAL_EMAIL_DOMAINS
+            out.append(_make("PII-EMAIL", rel, n, line, severity="medium" if personal else "low",
+                             confidence="high" if personal else "medium",
+                             data_category="Contact data", start=m.start()))
+        for pat in P.PHONE_PATTERNS:
+            for m in pat.finditer(line):
+                if _overlaps(m.span(), used):
+                    continue
+                used.append(m.span())
+                out.append(_make("PII-PHONE", rel, n, line, severity="medium", confidence="medium",
+                                 data_category="Contact data", start=m.start()))
+        for m in P.IP_RE.finditer(line):
+            if _overlaps(m.span(), used):
+                continue
+            kind = P.classify_ip(m.group(), line[max(0, m.start() - 24): m.start()])
+            if kind:
+                out.append(_make("PII-IP", rel, n, line, severity="medium" if kind == "public" else "low",
+                                 confidence="medium", data_category="Device & identifiers", start=m.start(),
+                                 title=f"Hardcoded {kind} IP address"))
+        gps_hit = False
+        for m in P.GPS_PAIR_RE.finditer(line):
+            lat, lon = m.group(1), m.group(2)
+            if P.gps_in_range(lat, lon) and not (lat.lstrip("+-").startswith("0.") and lon.lstrip("+-").startswith("0.")):
+                out.append(_make("PII-GPS", rel, n, line, severity="medium", confidence="medium",
+                                 data_category="Location", start=m.start()))
+                gps_hit = True
+        if not gps_hit:
+            m = P.GPS_KEYED_RE.search(line)
+            if m and P.gps_in_range(m.group(1), m.group(2)):
+                out.append(_make("PII-GPS", rel, n, line, severity="medium", confidence="medium",
+                                 data_category="Location", start=m.start()))
+        m = P.DOB_RE.search(line) or P.DOB_CALL_RE.search(line)
+        if m:
+            out.append(_make("PII-DOB", rel, n, line, severity="medium", confidence="medium",
+                             data_category="Contact data", start=m.start()))
+    return out
+
+
+# ================================================================ 2. trackers
+MANIFESTS = {
+    "package.json", "requirements.txt", "pyproject.toml", "pipfile", "build.gradle",
+    "build.gradle.kts", "pubspec.yaml", "podfile", "go.mod", "composer.json", "gemfile",
+    "cargo.toml", "setup.py", "setup.cfg", "pom.xml",
+}
+IMPORT_CTX_RE = re.compile(r"\b(import|from|require|use|implementation|api|compile|pod|gem|include)\b", re.I)
+
+
+@lru_cache(maxsize=1)
+def _tracker_index():
+    trackers = load_signatures()["trackers"]
+    host_map, pkg_map, mark_map = {}, {}, {}
+    for t in trackers:
+        host_map.update({h.lower(): t for h in t["hosts"]})
+        pkg_map.update({p.lower(): t for p in t["packages"]})
+        mark_map.update({m: t for m in t["markers"]})
+
+    def alt(keys):
+        return "|".join(re.escape(k) for k in sorted(keys, key=len, reverse=True))
+
+    host_re = re.compile(r"(?<![\w-])(?:" + alt(host_map) + r")(?![\w-])", re.I)
+    pkg_re = re.compile(r"(?<![\w@/.-])(?:" + alt(pkg_map) + r")(?![\w-])", re.I)
+    mark_re = re.compile(alt(mark_map))
+    return len(trackers), host_map, pkg_map, mark_map, host_re, pkg_re, mark_re
+
+
+def _remember(found: dict, tracker: dict, n: int, line: str, start: int, conf: str) -> None:
+    """Keep the earliest match per tracker; promote confidence if a stronger match appears later."""
+    old = found.get(tracker["id"])
+    if old is None:
+        found[tracker["id"]] = (tracker, n, line, start, conf)
+    elif old[4] == "medium" and conf == "high":
+        found[tracker["id"]] = (old[0], old[1], old[2], old[3], "high")
+
+
+def detect_trackers(rel: str, lines: list[str]) -> list[Finding]:
+    total, host_map, pkg_map, mark_map, host_re, pkg_re, mark_re = _tracker_index()
+    manifest = _base_name(rel) in MANIFESTS
+    found: dict[str, tuple[dict, int, str, int, str]] = {}
+    for n, raw in enumerate(lines, 1):
+        if len(found) == total:
+            break
+        line = raw[:MAX_LINE]
+        for m in host_re.finditer(line):
+            t = host_map[m.group().lower()]
+            _remember(found, t, n, line, m.start(), "high")
+        if manifest or IMPORT_CTX_RE.search(line):
+            for m in pkg_re.finditer(line):
+                t = pkg_map[m.group().lower()]
+                _remember(found, t, n, line, m.start(), "high")
+        for m in mark_re.finditer(line):
+            t = mark_map[m.group()]
+            _remember(found, t, n, line, m.start(), "medium")
+    out = []
+    for t, n, line, start, conf in found.values():
+        why = f"{t['name']} collects: {t['collects']}. This data is sent to {t['company']}."
+        if t["replay"]:
+            why += " Session-replay tools can record what users see and type, including sensitive form fields."
+        out.append(_make(
+            "TRK-" + t["id"].upper(), rel, n, line, severity="high" if t["replay"] else "medium",
+            confidence=conf, data_category="Behavioural/analytics", title=f"{t['name']} detected",
+            why=why, fix=TRACKER_FIX.format(name=t["name"]), start=start, category="tracker"))
+    return out
+
+
+def _base_name(rel: str) -> str:
+    return PurePosixPath(rel).name.lower()
+
+
+# =============================================================== 3. data flows
+CALL_CTX_RE = re.compile(
+    r"""(?ix)\bfetch\s*\(|\baxios\b|\brequests\.(?:get|post|put|patch|delete|request|head|session)
+        |\burllib\w*|\burlopen\b|\bhttp\.client\b|\bhttpx\.|\baiohttp\b|\$\.(?:ajax|post|get)\b
+        |\bXMLHttpRequest\b|\bxhr\w*\.open\s*\(|\bHttpClient\b|\bOkHttp\w*|\bURLSession\b|\bcurl\b
+        |\bsendBeacon\b|\bWebSocket\b|<form\b[^>]*\baction\s*=|<script\b[^>]*\bsrc\s*=
+        |<img\b[^>]*\bsrc\s*=|<iframe\b[^>]*\bsrc\s*="""
+)
+CONFIG_CTX_RE = re.compile(
+    r"(?i)(?:api[_-]?(?:url|base|host|endpoint|root)|base[_-]?url|endpoint|webhook|server[_-]?url|backend[_-]?url)\w*[\"']?\s*[:=]"
+)
+URL_RE = re.compile(r"""https?://[^\s"'<>)\]}\\,;`]+""", re.I)
+ATTR_URL_RE = re.compile(r"""(?i)\b(?:src|action)\s*=\s*["'](//[^"'\s]+)""")
+LOCAL_HOST_RE = re.compile(
+    r"^(?:localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.)|\.(?:local|localhost|internal)$",
+    re.I,
+)
+SKIP_FLOW_DOMAINS = ("example.com", "example.org", "example.net", "w3.org", "schema.org")
+
+
+def detect_flows(rel: str, lines: list[str]) -> tuple[list[Finding], list[dict]]:
+    findings: list[Finding] = []
+    records: list[dict] = []
+    for n, raw in enumerate(lines, 1):
+        line = raw[:MAX_LINE]
+        if "//" not in line:
+            continue
+        call = CALL_CTX_RE.search(line)
+        if not (call or CONFIG_CTX_RE.search(line)):
+            continue
+        urls = [(m.group().rstrip(".:"), m.start()) for m in URL_RE.finditer(line)]
+        urls += [("https:" + m.group(1), m.start(1)) for m in ATTR_URL_RE.finditer(line)]
+        seen: set[str] = set()
+        for url, start in urls:
+            if url in seen:
+                continue
+            seen.add(url)
+            try:
+                parts = urlsplit(url)
+            except ValueError:
+                continue
+            host = (parts.hostname or "").lower()
+            if (not host or "." not in host or "$" in host or "{" in host or LOCAL_HOST_RE.search(host)
+                    or any(host == d or host.endswith("." + d) for d in SKIP_FLOW_DOMAINS)):
+                continue
+            insecure = url.lower().startswith("http://")
+            records.append({"domain": host, "url": url, "file": rel, "line": n, "insecure": insecure})
+            if insecure:
+                findings.append(_make("FLOW-HTTP", rel, n, line, severity="high",
+                                      confidence="high" if call else "medium", start=start,
+                                      title=f"Data sent over unencrypted HTTP to {host}"))
+    return findings, records
+
+
+# ========================================================= 4. collection points
+FIELD_TAG_RE = re.compile(
+    r"(?i)<\s*(?:input|textarea|select|label)\b|<\s*[A-Z]\w*(?:Input|Field|Control|Select)\w*\b|\bTextFormField\b|\bTextField\b|\bInputDecoration\b"
+)
+ATTR_RE = re.compile(
+    r"""(?ix)\b(name|id|placeholder|type|label|aria-label|htmlfor|formcontrolname|controlid|autocomplete|labeltext|hinttext)
+        \s*[:=]\s*(?:"([^"]*)"|'([^']*)'|\{\s*["']([^"']*)["']\s*\})"""
+)
+LABEL_TEXT_RE = re.compile(r"(?i)<label\b[^>]*>\s*([^<]{2,40}?)\s*</label>")
+
+# kind -> (regex on attribute text, severity, data category, human label)
+FIELD_KINDS = [
+    ("ssn", re.compile(r"(?i)\bssn\b|social[_ -]?security"), "high", "Device & identifiers", "SSN"),
+    ("cnic", re.compile(r"(?i)\bcnic\b|national[_ -]?id|\bnic[_ -]?(?:no|number)\b"), "high", "Device & identifiers", "CNIC / national ID"),
+    ("password", re.compile(r"(?i)password|passwd|\bpwd\b|passcode"), "medium", "Device & identifiers", "password"),
+    ("dob", re.compile(r"(?i)\bdob\b|date[_ -]?of[_ -]?birth|birth[_ -]?date|birthday|\bbirth\b"), "medium", "Contact data", "date of birth"),
+    ("email", re.compile(r"(?i)e[-_ ]?mail"), "medium", "Contact data", "email address"),
+    ("phone", re.compile(r"(?i)phone|mobile|\btel\b|telephone|contact[_ -]?number"), "medium", "Contact data", "phone number"),
+    ("address", re.compile(r"(?i)address|street|postcode|postal|zip[_ -]?code"), "medium", "Contact data", "postal address"),
+    ("location", re.compile(r"(?i)\blocation\b|\bcity\b|latitude|longitude|\bgps\b"), "medium", "Location", "location"),
+    ("name", re.compile(r"(?i)^(?:name|full[_ -]?name|first[_ -]?name|last[_ -]?name|surname|given[_ -]?name)$"), "low", "Contact data", "name"),
+]
+
+GEO_RE = re.compile(
+    r"navigator\.geolocation|\bgetCurrentPosition\s*\(|\bwatchPosition\s*\(|FusedLocationProviderClient|"
+    r"\bLocationManager\b|requestLocationUpdates|CLLocationManager|\bGeolocator\."
+)
+MEDIA_RE = re.compile(r"\bgetUserMedia\s*\(|\bgetDisplayMedia\s*\(")
+CONTACTS_RE = re.compile(r"navigator\.contacts|ContactsContract|CNContactStore|contacts_service|FlutterContacts")
+CLIPBOARD_RE = re.compile(r"navigator\.clipboard\.read(?:Text)?\s*\(|\bclipboard\.read\s*\(|getPrimaryClip|UIPasteboard\.general\.string")
+
+STORE_WRITE_RE = re.compile(
+    r"""(?x)
+      (?:localStorage|sessionStorage)\s*(?:\.\s*setItem\s*\(|\[[^\]]+\]\s*=(?!=)|\.(?P<prop>\w+)\s*=(?!=))
+     |document\.cookie\s*=(?!=)
+     |\bAsyncStorage\.setItem\s*\(
+     |\.putString\s*\(
+     |\bUserDefaults\.standard\.set\(
+     |\bprefs\.set(?:String|StringList|Int|Bool)\s*\("""
+)
+QUOTED_RE = re.compile(r"""["'`]([\w.:=\- ]{1,60})["'`]""")
+FORKEY_RE = re.compile(r"""forKey\s*:\s*["']([^"']+)["']""")
+USER_KEY_RE = re.compile(
+    r"(?i)(user|e-?mail|name|phone|mobile|address|dob|birth|token|jwt|password|passwd|profile|session|auth|location|cnic|ssn|account|credential|secret)"
+)
+STRONG_KEY_RE = re.compile(r"(?i)password|passwd|token|jwt|credential|secret|auth|session")
+CONTACT_KEY_RE = re.compile(r"(?i)e-?mail|phone|mobile|address|dob|birth|cnic|ssn|location")
+
+ANDROID_PERMS = {
+    "ACCESS_FINE_LOCATION": ("precise location", "medium", "Location"),
+    "ACCESS_COARSE_LOCATION": ("approximate location", "medium", "Location"),
+    "ACCESS_BACKGROUND_LOCATION": ("background location", "high", "Location"),
+    "READ_CONTACTS": ("contacts", "high", "Contact data"),
+    "WRITE_CONTACTS": ("contacts (write)", "medium", "Contact data"),
+    "GET_ACCOUNTS": ("device accounts", "medium", "Contact data"),
+    "CAMERA": ("camera", "high", "Device & identifiers"),
+    "RECORD_AUDIO": ("microphone", "high", "Device & identifiers"),
+    "READ_EXTERNAL_STORAGE": ("files and photos", "medium", "Device & identifiers"),
+    "READ_MEDIA_IMAGES": ("photos", "medium", "Device & identifiers"),
+    "READ_MEDIA_VIDEO": ("videos", "medium", "Device & identifiers"),
+    "READ_PHONE_STATE": ("phone state and identifiers", "medium", "Device & identifiers"),
+    "READ_SMS": ("SMS messages", "high", "Contact data"),
+    "RECEIVE_SMS": ("incoming SMS", "high", "Contact data"),
+    "READ_CALL_LOG": ("call history", "high", "Contact data"),
+}
+ANDROID_PERM_RE = re.compile(r"android\.permission\.([A-Z_]+)")
+
+
+def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
+    out: list[Finding] = []
+    if ext in DOC_EXTS:
+        return out
+    for n, raw in enumerate(lines, 1):
+        line = raw[:MAX_LINE]
+
+        # -- form fields
+        if FIELD_TAG_RE.search(line):
+            seen_kinds: set[str] = set()
+            values = [next(g for g in m.groups()[1:] if g is not None) for m in ATTR_RE.finditer(line)]
+            values += [m.group(1) for m in LABEL_TEXT_RE.finditer(line)]
+            for kind, rx, sev, dcat, label in FIELD_KINDS:
+                if kind in seen_kinds or not any(rx.search(v.strip()) for v in values):
+                    continue
+                seen_kinds.add(kind)
+                out.append(_make("COL-FORM-FIELD", rel, n, line, severity=sev, confidence="medium",
+                                 data_category=dcat, title=f"Form field collects {label}"))
+
+        # -- browser / device APIs
+        for rx, rule, sev, dcat, title in (
+            (GEO_RE, "COL-GEO", "medium", "Location", "Location access requested"),
+            (MEDIA_RE, "COL-MEDIA", "high", "Device & identifiers", "Camera/microphone access requested"),
+            (CONTACTS_RE, "COL-CONTACTS", "high", "Contact data", "Contacts access requested"),
+            (CLIPBOARD_RE, "COL-CLIPBOARD", "medium", "Device & identifiers", "Clipboard contents read"),
+        ):
+            m = rx.search(line)
+            if m:
+                out.append(_make(rule, rel, n, line, severity=sev, confidence="high",
+                                 data_category=dcat, title=title, start=m.start()))
+
+        # -- persistent storage of user-ish keys
+        m = STORE_WRITE_RE.search(line)
+        if m:
+            rest = line[m.end():]
+            key = m.group("prop") or ""
+            fk = FORKEY_RE.search(rest)
+            if fk:
+                key = fk.group(1)
+            elif not key:
+                q = QUOTED_RE.search(rest)
+                key = q.group(1) if q else ""
+            if key and USER_KEY_RE.search(key):
+                if STRONG_KEY_RE.search(key):
+                    sev, dcat = "medium", "Device & identifiers"
+                elif CONTACT_KEY_RE.search(key):
+                    sev, dcat = "medium", "Location" if "location" in key.lower() else "Contact data"
+                else:
+                    sev, dcat = "low", "Contact data"
+                out.append(_make("COL-STORAGE", rel, n, line, severity=sev, confidence="medium",
+                                 data_category=dcat, start=m.start(),
+                                 title=f'User data stored under key "{key[:40]}"'))
+
+        # -- Android manifest permissions
+        if "uses-permission" in line:
+            for pm in ANDROID_PERM_RE.finditer(line):
+                info = ANDROID_PERMS.get(pm.group(1))
+                if info:
+                    label, sev, dcat = info
+                    out.append(_make("COL-ANDROID-PERM", rel, n, line, severity=sev, confidence="high",
+                                     data_category=dcat, start=pm.start(),
+                                     title=f"Android permission: {label}"))
+    return out
+
+
+# ============================================================== 5. PII in logs
+LOG_CALL_RE = re.compile(
+    r"""(?<![\w.])(?:print|println|printf|pprint|debugPrint|NSLog|System\.(?:out|err)\.println|fmt\.Print(?:ln|f)?
+        |console\.(?:log|info|debug|warn|error|dir|table)
+        |(?:\w+\.)*(?:logging|logger|log|LOGGER|Log|Logger)\.(?:debug|info|warning|warn|error|critical|exception|[divwe])
+        |Timber\.\w+)\s*\(""",
+    re.X,
+)
+STRING_TOKEN_RE = re.compile(r"""(?:[fFbBrRuU]{0,2})("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)""")
+BRACE_RE = re.compile(r"\$?\{([^{}]*)\}")
+SENSITIVE_RE = re.compile(
+    r"(?i)\w*(?:user|email|password|passwd|token|phone|address|profile|secret|ssn|cnic|credit|dob|card)\w*"
+)
+STRONG_LOG_RE = re.compile(r"(?i)password|passwd|token|secret|ssn|cnic|credit|card")
+
+
+def _outside_literals(args: str) -> str:
+    """Keep identifiers and ``{placeholder}`` contents; drop plain string text.
+
+    ``print("Enter your email")`` is a prompt, not a leak, but
+    ``print(f"user={user.email}")`` and ``console.log(user)`` are.
+    """
+    def repl(m: re.Match) -> str:
+        inner = m.group(1)[1:-1]
+        return " ".join(BRACE_RE.findall(inner)) if "{" in inner else ""
+    return STRING_TOKEN_RE.sub(repl, args)
+
+
+def detect_logs(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
+    out: list[Finding] = []
+    if ext in DOC_EXTS:
+        return out
+    for n, raw in enumerate(lines, 1):
+        line = raw[:MAX_LINE]
+        m = LOG_CALL_RE.search(line)
+        if not m:
+            continue
+        hit = SENSITIVE_RE.search(_outside_literals(line[m.end():]))
+        if not hit:
+            continue
+        strong = bool(STRONG_LOG_RE.search(hit.group()))
+        out.append(_make(
+            "LOG-PII", rel, n, line, severity="medium" if strong else "low",
+            confidence="medium" if strong else "low", start=m.start(),
+            data_category="Device & identifiers" if strong else "Contact data",
+            title=f'Possible personal data in log call ("{hit.group()[:30]}")'))
+    return out
+
+
+# ================================================================ orchestration
+def analyze_file(rel: str, text: str) -> tuple[list[Finding], list[dict]]:
+    """Run every detector on one file. Returns (findings, third-party records)."""
+    ext = PurePosixPath(rel).suffix.lower()
+    lines = text.splitlines()
+    findings: list[Finding] = []
+    findings += detect_pii(rel, lines, ext)
+    findings += detect_trackers(rel, lines)
+    flow_findings, records = detect_flows(rel, lines)
+    findings += flow_findings
+    findings += detect_collection(rel, lines, ext)
+    findings += detect_logs(rel, lines, ext)
+    return findings, records

@@ -1,0 +1,150 @@
+# Stoolie
+
+> **Your code is informing on your users. Read its statement first.**
+
+Stoolie is a **privacy scanner for code repositories**. Security scanners such as Semgrep and Gitleaks
+look for vulnerabilities and leaked secrets. Stoolie asks a different question: *what personal data does
+this code touch, collect, store, log, and send to third parties?* Point it at a folder or a GitHub repo
+and it prints a **Privacy Grade**, a data inventory, a list of third parties your code talks to, and
+concrete fixes. It is pure Python standard library, works offline, and never runs the code it scans.
+
+## Privacy Grade
+
+The score starts at **100** and drops for every finding: **critical -15, high -8, medium -4, low -1**
+(minimum 0). Grades: **A** 90+, **B** 75+, **C** 60+, **D** 40+, **F** below 40.
+
+This is a simple heuristic to compare scans of the same project over time. It is **not** a
+certification and not a legal assessment.
+
+## Install
+
+Requires Python 3.10+. No other dependencies.
+
+```bash
+git clone https://github.com/faizi-cybsec/Stoolie.git
+cd Stoolie
+pip install -e .
+```
+
+## Quick start
+
+```bash
+stoolie scan .                                        # scan a local folder
+stoolie scan https://github.com/user/repo             # clone to a temp folder, scan, clean up
+stoolie scan . --format html --output report.html     # shareable report (or --format json)
+stoolie scan . --fail-on high                         # exit code 1 if anything is high or worse (CI)
+```
+
+Exit codes: `0` ok, `1` `--fail-on` triggered, `2` usage or input error. Scanning a GitHub URL needs `git`;
+that clone is the only network call Stoolie ever makes.
+
+## What it detects
+
+1. **Personal data in code**: email addresses (personal domains rated higher), phone numbers (international and
+   Pakistani `03XX-XXXXXXX`), card numbers (must pass the Luhn check *and* match a real card network, so random
+   digits are ignored), Pakistani CNIC `#####-#######-#`, hardcoded IP addresses, GPS coordinates, IBANs
+   (checksum verified), and dates of birth in sample data. Card, CNIC and IBAN values are **masked in reports**.
+2. **Trackers and analytics**: Google Analytics, Google Tag Manager, Meta Pixel, Mixpanel, Amplitude, Hotjar,
+   Microsoft Clarity, FullStory, Sentry, Segment, PostHog, Intercom, Crisp, Firebase Analytics, TikTok Pixel,
+   LinkedIn Insight Tag. Session-replay tools (Hotjar, Clarity, FullStory) are rated **high**.
+   Signatures live in `stoolie/data/trackers.json`; add your own by copying an entry.
+3. **Third-party data flows**: every external domain used by `fetch`, `axios`, `requests`, `urllib`,
+   `<form action>`, `<script src>`, `<img src>` and API base URLs, mapped to a known service or
+   "unknown service". Data sent over plain `http://` is a **high** finding.
+4. **Collection points**: form fields asking for email, password, phone, date of birth, address, CNIC, SSN,
+   location or name; geolocation, camera/microphone, contacts and clipboard APIs; user data written to
+   `localStorage`, cookies and mobile preferences; sensitive Android manifest permissions (one finding each).
+5. **Personal data in logs**: `print`, `console.log` and logging calls that include `user`, `email`,
+   `password`, `token`, `phone`, `address`, `profile` and similar. This is a heuristic and is labelled low or
+   medium confidence.
+
+Every finding has a rule id, title, category, severity, confidence, file, line, a trimmed snippet (max 100
+characters), an explanation, and a recommendation.
+
+## Try the demo
+
+`samples/leaky_app` is a tiny fake shop that is **deliberately privacy-hostile**:
+
+```bash
+stoolie scan samples/leaky_app
+```
+
+It plants a known set of problems, and Stoolie should find all of them:
+
+| Planted problem | Rule |
+| --- | --- |
+| 1 Luhn-valid card number | `PII-CARD` |
+| 2 hardcoded personal emails | `PII-EMAIL` (x2) |
+| 1 CNIC | `PII-CNIC` |
+| Google Analytics, Meta Pixel, Hotjar | `TRK-GOOGLE-ANALYTICS`, `TRK-META-PIXEL`, `TRK-HOTJAR` |
+| 1 `http://` data POST | `FLOW-HTTP` |
+| Form with email, date of birth, address | `COL-FORM-FIELD` |
+| Geolocation call | `COL-GEO` |
+| `console.log(user)` | `LOG-PII` |
+| Email saved in `localStorage` | `COL-STORAGE` |
+
+Expect a low grade, all 5 inventory categories filled, and `collect.shadyads.io` marked **plain http**.
+
+## Reports
+
+- **Terminal** (default): header, Privacy Grade, Data Inventory (Contact data, Financial data, Location,
+  Device & identifiers, Behavioural/analytics), Third-Party Sharing, then findings grouped by severity.
+- **HTML**: one self-contained dark-theme file with collapsible severity groups. No external assets.
+- **JSON**: top-level keys `metadata` (tool, version, target, scanned_at, files_scanned, duration_seconds),
+  `score`, `grade`, `severity_counts`, `inventory`, `third_parties` (domain, service, company, count, files,
+  insecure) and `findings` (rule_id, title, category, severity, confidence, file, line, snippet,
+  explanation, recommendation, data_category). Easy for other tools to ingest.
+
+## Suppressing findings
+
+Skip paths with a `.stoolieignore` file in the scanned folder (globs, one per line, `#` comments):
+
+```text
+# skip test fixtures and logs
+tests/
+*.log
+docs/old/*
+```
+
+Silence one line with an inline comment (any comment style works):
+
+```python
+TEST_CARD = "4242 4242 4242 4242"  # stoolie: ignore
+```
+
+Always skipped: `.git`, `node_modules`, `venv`, `__pycache__`, binary files, files over 1 MB, minified files
+and common lockfiles.
+
+## Project structure
+
+```text
+Stoolie/
+├── stoolie/
+│   ├── cli.py         # argparse, scan command, exit codes
+│   ├── scanner.py     # file walking, skip rules, ignores
+│   ├── detectors.py   # the five detector groups
+│   ├── patterns.py    # regexes, Luhn, IBAN and IP checks
+│   ├── inventory.py   # data categories, third-party extraction
+│   ├── scoring.py     # score and grade
+│   ├── report.py      # terminal / HTML / JSON
+│   └── data/trackers.json
+├── samples/leaky_app/ # the demo
+├── tests/             # pytest, fully offline
+└── .github/workflows/ci.yml
+```
+
+## Testing
+
+```bash
+pip install -e ".[dev]" && pytest      # fully offline
+```
+
+## Responsible use
+
+Only scan code you own or are allowed to review. Findings are **heuristics, not legal advice**: expect some
+false positives and some misses, and talk to a qualified person about GDPR or similar obligations.
+
+## License and author
+
+MIT. See [LICENSE](LICENSE). Made by **Faizan Ahmed**, BS Cyber Security student, Superior University.
+[GitHub](https://github.com/faizi-cybsec) · [LinkedIn](https://www.linkedin.com/in/faizi-cybsec/)

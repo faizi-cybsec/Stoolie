@@ -1,0 +1,590 @@
+{
+  "_comment": "Stoolie signatures. Add a tracker: copy an entry, set hosts (domains/paths), packages (npm/pip/gradle names) and markers (code snippets). 'replay': true marks session-recording tools (reported as high severity).",
+  "trackers": [
+    {
+      "id": "google-analytics",
+      "name": "Google Analytics",
+      "company": "Google",
+      "kind": "analytics",
+      "replay": false,
+      "collects": "Page views, device and browser details, approximate location, traffic source, and behaviour across the site",
+      "hosts": [
+        "google-analytics.com",
+        "googletagmanager.com/gtag",
+        "analytics.google.com"
+      ],
+      "packages": [
+        "react-ga",
+        "react-ga4",
+        "ga-gtag",
+        "vue-gtag",
+        "universal-analytics",
+        "@analytics/google-analytics"
+      ],
+      "markers": [
+        "gtag(",
+        "ga('create'",
+        "ga(\"create\""
+      ]
+    },
+    {
+      "id": "google-tag-manager",
+      "name": "Google Tag Manager",
+      "company": "Google",
+      "kind": "tag-manager",
+      "replay": false,
+      "collects": "Loads other tags that can collect anything the site owner configures",
+      "hosts": [
+        "googletagmanager.com/gtm.js",
+        "googletagmanager.com/ns.html"
+      ],
+      "packages": [
+        "react-gtm-module",
+        "@next/third-parties"
+      ],
+      "markers": [
+        "GTM-"
+      ]
+    },
+    {
+      "id": "meta-pixel",
+      "name": "Meta (Facebook) Pixel",
+      "company": "Meta",
+      "kind": "advertising",
+      "replay": false,
+      "collects": "Page views, purchases, form events and identifiers linked to Facebook/Instagram profiles for ad targeting",
+      "hosts": [
+        "connect.facebook.net",
+        "facebook.com/tr"
+      ],
+      "packages": [
+        "react-facebook-pixel",
+        "react-pixel"
+      ],
+      "markers": [
+        "fbq(",
+        "fbq('init'"
+      ]
+    },
+    {
+      "id": "mixpanel",
+      "name": "Mixpanel",
+      "company": "Mixpanel",
+      "kind": "analytics",
+      "replay": false,
+      "collects": "User identity, custom events and properties, device and location data",
+      "hosts": [
+        "cdn.mxpnl.com",
+        "api.mixpanel.com",
+        "mixpanel.com"
+      ],
+      "packages": [
+        "mixpanel-browser",
+        "mixpanel",
+        "mixpanel-react-native"
+      ],
+      "markers": [
+        "mixpanel.init",
+        "mixpanel.track",
+        "mixpanel.identify"
+      ]
+    },
+    {
+      "id": "amplitude",
+      "name": "Amplitude",
+      "company": "Amplitude",
+      "kind": "analytics",
+      "replay": false,
+      "collects": "User identity, event streams, device details and approximate location",
+      "hosts": [
+        "cdn.amplitude.com",
+        "api.amplitude.com",
+        "api2.amplitude.com"
+      ],
+      "packages": [
+        "amplitude-js",
+        "@amplitude/analytics-browser",
+        "@amplitude/analytics-node",
+        "amplitude"
+      ],
+      "markers": [
+        "amplitude.getInstance",
+        "amplitude.init"
+      ]
+    },
+    {
+      "id": "hotjar",
+      "name": "Hotjar",
+      "company": "Hotjar (Contentsquare)",
+      "kind": "session-replay",
+      "replay": true,
+      "collects": "Session recordings, heatmaps, clicks, scrolling and typed form interactions",
+      "hosts": [
+        "static.hotjar.com",
+        "script.hotjar.com",
+        "hotjar.com"
+      ],
+      "packages": [
+        "react-hotjar",
+        "@hotjar/browser"
+      ],
+      "markers": [
+        "hj('",
+        "hjid"
+      ]
+    },
+    {
+      "id": "microsoft-clarity",
+      "name": "Microsoft Clarity",
+      "company": "Microsoft",
+      "kind": "session-replay",
+      "replay": true,
+      "collects": "Session recordings, heatmaps, clicks and scrolling",
+      "hosts": [
+        "clarity.ms"
+      ],
+      "packages": [
+        "@microsoft/clarity",
+        "clarity-js"
+      ],
+      "markers": [
+        "clarity(\"",
+        "clarity('"
+      ]
+    },
+    {
+      "id": "fullstory",
+      "name": "FullStory",
+      "company": "FullStory",
+      "kind": "session-replay",
+      "replay": true,
+      "collects": "Full session replay of the user's screen, clicks, keystrokes and page content",
+      "hosts": [
+        "fullstory.com",
+        "edge.fullstory.com"
+      ],
+      "packages": [
+        "@fullstory/browser"
+      ],
+      "markers": [
+        "FS.identify",
+        "_fs_org",
+        "_fs_host"
+      ]
+    },
+    {
+      "id": "sentry",
+      "name": "Sentry",
+      "company": "Sentry",
+      "kind": "error-monitoring",
+      "replay": false,
+      "collects": "Error reports with stack traces, URLs, device info and sometimes user identifiers",
+      "hosts": [
+        "sentry.io",
+        "browser.sentry-cdn.com",
+        "ingest.sentry.io"
+      ],
+      "packages": [
+        "@sentry/browser",
+        "@sentry/react",
+        "@sentry/node",
+        "@sentry/vue",
+        "sentry-sdk",
+        "sentry_sdk"
+      ],
+      "markers": [
+        "Sentry.init",
+        "sentry_sdk.init"
+      ]
+    },
+    {
+      "id": "segment",
+      "name": "Segment",
+      "company": "Twilio Segment",
+      "kind": "data-pipeline",
+      "replay": false,
+      "collects": "Forwards user identity and events to many other third-party tools",
+      "hosts": [
+        "cdn.segment.com",
+        "api.segment.io",
+        "segment.io"
+      ],
+      "packages": [
+        "analytics-node",
+        "@segment/analytics-next",
+        "analytics-next",
+        "segment-analytics"
+      ],
+      "markers": [
+        "analytics.load(",
+        "analytics.identify("
+      ]
+    },
+    {
+      "id": "posthog",
+      "name": "PostHog",
+      "company": "PostHog",
+      "kind": "analytics",
+      "replay": false,
+      "collects": "Product analytics events, user identity, feature flags and optional session replay",
+      "hosts": [
+        "posthog.com",
+        "app.posthog.com",
+        "us.i.posthog.com",
+        "eu.i.posthog.com"
+      ],
+      "packages": [
+        "posthog-js",
+        "posthog-node",
+        "posthog"
+      ],
+      "markers": [
+        "posthog.init",
+        "posthog.capture"
+      ]
+    },
+    {
+      "id": "intercom",
+      "name": "Intercom",
+      "company": "Intercom",
+      "kind": "support-chat",
+      "replay": false,
+      "collects": "User identity, email, chat messages, page views and device details",
+      "hosts": [
+        "widget.intercom.io",
+        "js.intercomcdn.com",
+        "api-iam.intercom.io",
+        "intercom.io"
+      ],
+      "packages": [
+        "@intercom/messenger-js-sdk",
+        "react-use-intercom",
+        "intercom-client"
+      ],
+      "markers": [
+        "Intercom('boot'",
+        "window.intercomSettings"
+      ]
+    },
+    {
+      "id": "crisp",
+      "name": "Crisp",
+      "company": "Crisp",
+      "kind": "support-chat",
+      "replay": false,
+      "collects": "Chat messages, email, page views and device details",
+      "hosts": [
+        "client.crisp.chat",
+        "crisp.chat"
+      ],
+      "packages": [
+        "crisp-sdk-web"
+      ],
+      "markers": [
+        "CRISP_WEBSITE_ID",
+        "$crisp"
+      ]
+    },
+    {
+      "id": "firebase-analytics",
+      "name": "Firebase Analytics",
+      "company": "Google",
+      "kind": "analytics",
+      "replay": false,
+      "collects": "App and web events, device identifiers, approximate location and user properties",
+      "hosts": [
+        "www.gstatic.com/firebasejs",
+        "firebase.googleapis.com",
+        "firebaseinstallations.googleapis.com"
+      ],
+      "packages": [
+        "firebase/analytics",
+        "@react-native-firebase/analytics",
+        "firebase_analytics",
+        "com.google.firebase:firebase-analytics"
+      ],
+      "markers": [
+        "getAnalytics(",
+        "firebase.analytics()",
+        "FirebaseAnalytics"
+      ]
+    },
+    {
+      "id": "tiktok-pixel",
+      "name": "TikTok Pixel",
+      "company": "TikTok (ByteDance)",
+      "kind": "advertising",
+      "replay": false,
+      "collects": "Page views, events and identifiers linked to TikTok profiles for ad targeting",
+      "hosts": [
+        "analytics.tiktok.com"
+      ],
+      "packages": [
+        "tiktok-pixel",
+        "react-tiktok-pixel"
+      ],
+      "markers": [
+        "ttq.load",
+        "ttq.track",
+        "ttq.page"
+      ]
+    },
+    {
+      "id": "linkedin-insight",
+      "name": "LinkedIn Insight Tag",
+      "company": "Microsoft (LinkedIn)",
+      "kind": "advertising",
+      "replay": false,
+      "collects": "Page views and visitor identity matched to LinkedIn profiles",
+      "hosts": [
+        "snap.licdn.com",
+        "px.ads.linkedin.com"
+      ],
+      "packages": [
+        "react-linkedin-insight"
+      ],
+      "markers": [
+        "_linkedin_partner_id",
+        "_linkedin_data_partner_ids"
+      ]
+    }
+  ],
+  "services": [
+    {
+      "name": "Google Fonts",
+      "company": "Google",
+      "hosts": [
+        "fonts.googleapis.com",
+        "fonts.gstatic.com"
+      ]
+    },
+    {
+      "name": "Google Maps",
+      "company": "Google",
+      "hosts": [
+        "maps.googleapis.com",
+        "maps.google.com"
+      ]
+    },
+    {
+      "name": "Google APIs",
+      "company": "Google",
+      "hosts": [
+        "googleapis.com",
+        "google.com",
+        "gstatic.com"
+      ]
+    },
+    {
+      "name": "Cloudflare CDN",
+      "company": "Cloudflare",
+      "hosts": [
+        "cdnjs.cloudflare.com",
+        "cloudflare.com"
+      ]
+    },
+    {
+      "name": "jsDelivr CDN",
+      "company": "jsDelivr",
+      "hosts": [
+        "cdn.jsdelivr.net"
+      ]
+    },
+    {
+      "name": "unpkg CDN",
+      "company": "unpkg",
+      "hosts": [
+        "unpkg.com"
+      ]
+    },
+    {
+      "name": "Bootstrap CDN",
+      "company": "BootstrapCDN",
+      "hosts": [
+        "stackpath.bootstrapcdn.com",
+        "maxcdn.bootstrapcdn.com"
+      ]
+    },
+    {
+      "name": "Stripe",
+      "company": "Stripe",
+      "hosts": [
+        "stripe.com",
+        "js.stripe.com",
+        "api.stripe.com"
+      ]
+    },
+    {
+      "name": "PayPal",
+      "company": "PayPal",
+      "hosts": [
+        "paypal.com",
+        "paypalobjects.com"
+      ]
+    },
+    {
+      "name": "Twilio",
+      "company": "Twilio",
+      "hosts": [
+        "twilio.com"
+      ]
+    },
+    {
+      "name": "SendGrid",
+      "company": "Twilio",
+      "hosts": [
+        "sendgrid.com",
+        "sendgrid.net"
+      ]
+    },
+    {
+      "name": "Mailchimp",
+      "company": "Intuit",
+      "hosts": [
+        "mailchimp.com",
+        "list-manage.com"
+      ]
+    },
+    {
+      "name": "OpenAI API",
+      "company": "OpenAI",
+      "hosts": [
+        "api.openai.com",
+        "openai.com"
+      ]
+    },
+    {
+      "name": "Anthropic API",
+      "company": "Anthropic",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    {
+      "name": "Amazon Web Services",
+      "company": "Amazon",
+      "hosts": [
+        "amazonaws.com"
+      ]
+    },
+    {
+      "name": "Firebase",
+      "company": "Google",
+      "hosts": [
+        "firebaseio.com",
+        "firebaseapp.com",
+        "firestore.googleapis.com"
+      ]
+    },
+    {
+      "name": "Supabase",
+      "company": "Supabase",
+      "hosts": [
+        "supabase.co",
+        "supabase.io"
+      ]
+    },
+    {
+      "name": "Facebook",
+      "company": "Meta",
+      "hosts": [
+        "facebook.com",
+        "fbcdn.net"
+      ]
+    },
+    {
+      "name": "Twitter / X",
+      "company": "X Corp",
+      "hosts": [
+        "twitter.com",
+        "x.com",
+        "platform.twitter.com"
+      ]
+    },
+    {
+      "name": "YouTube",
+      "company": "Google",
+      "hosts": [
+        "youtube.com",
+        "youtube-nocookie.com",
+        "ytimg.com"
+      ]
+    },
+    {
+      "name": "Gravatar",
+      "company": "Automattic",
+      "hosts": [
+        "gravatar.com"
+      ]
+    },
+    {
+      "name": "GitHub",
+      "company": "Microsoft",
+      "hosts": [
+        "github.com",
+        "githubusercontent.com",
+        "api.github.com"
+      ]
+    },
+    {
+      "name": "Discord Webhooks",
+      "company": "Discord",
+      "hosts": [
+        "discord.com",
+        "discordapp.com"
+      ]
+    },
+    {
+      "name": "Slack",
+      "company": "Salesforce",
+      "hosts": [
+        "slack.com",
+        "hooks.slack.com"
+      ]
+    },
+    {
+      "name": "Telegram Bot API",
+      "company": "Telegram",
+      "hosts": [
+        "api.telegram.org"
+      ]
+    },
+    {
+      "name": "ipify (IP lookup)",
+      "company": "ipify",
+      "hosts": [
+        "api.ipify.org",
+        "ipify.org"
+      ]
+    },
+    {
+      "name": "Have I Been Pwned",
+      "company": "Troy Hunt",
+      "hosts": [
+        "pwnedpasswords.com",
+        "haveibeenpwned.com"
+      ]
+    },
+    {
+      "name": "Shields.io badges",
+      "company": "Shields.io",
+      "hosts": [
+        "img.shields.io"
+      ]
+    },
+    {
+      "name": "Formspree",
+      "company": "Formspree",
+      "hosts": [
+        "formspree.io"
+      ]
+    },
+    {
+      "name": "Google reCAPTCHA",
+      "company": "Google",
+      "hosts": [
+        "recaptcha.net"
+      ]
+    }
+  ]
+}

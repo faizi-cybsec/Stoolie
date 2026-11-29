@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Leaky Shop</title>
+  <!-- planted: Google Analytics -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-LEAKY12345"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-LEAKY12345');
+  </script>
+  <!-- planted: Meta (Facebook) Pixel -->
+  <script>
+    !function(f,b,e,v,n,t,s){n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};}(window,document);
+    fbq('init', '123456789012345');
+    fbq('track', 'PageView');
+  </script>
+  <noscript><img height="1" width="1" src="https://www.facebook.com/tr?id=123456789012345&ev=PageView"></noscript>
+  <!-- planted: Hotjar session recording -->
+  <script async src="https://static.hotjar.com/c/hotjar-1234567.js?sv=6"></script>
+</head>
+<body>
+  <h1>Leaky Shop: create your account</h1>
+  <!-- planted: form collecting email, date of birth and home address -->
+  <form id="signup" action="/signup" method="post">
+    <p><label for="email">Email</label> <input type="email" id="email" name="email"></p>
+    <p><label for="dob">Date of birth</label> <input type="date" id="dob" name="dob"></p>
+    <p><label for="address">Home address</label> <input type="text" id="address" name="address"></p>
+    <button type="submit">Create account</button>
+  </form>
+  <script src="static/app.js"></script>
+</body>
+</html>
