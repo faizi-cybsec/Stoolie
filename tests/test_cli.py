@@ -77,9 +77,10 @@ def test_version_flag(capsys):
 def test_github_url_clone_scan_and_cleanup(monkeypatch, capsys):
     cloned = {}
 
-    def fake_clone(url, dest):  # no network: copy the sample instead
+    def fake_clone(url, dest, max_bytes=0):  # no network: copy the sample instead
         cloned["url"], cloned["dest"] = url, dest
         shutil.copytree(SAMPLE, dest)
+        return 0
 
     monkeypatch.setattr(cli, "_clone", fake_clone)
     assert main(["scan", "https://github.com/someone/leaky-repo", "--format", "json"]) == 0
@@ -90,7 +91,7 @@ def test_github_url_clone_scan_and_cleanup(monkeypatch, capsys):
 
 
 def test_github_clone_failure_exit_2(monkeypatch, capsys):
-    def boom(url, dest):
+    def boom(url, dest, max_bytes=0):
         raise subprocess.CalledProcessError(128, "git")
 
     monkeypatch.setattr(cli, "_clone", boom)
@@ -99,7 +100,7 @@ def test_github_clone_failure_exit_2(monkeypatch, capsys):
 
 
 def test_git_missing_exit_2(monkeypatch, capsys):
-    def nogit(url, dest):
+    def nogit(url, dest, max_bytes=0):
         raise FileNotFoundError
 
     monkeypatch.setattr(cli, "_clone", nogit)
@@ -108,9 +109,10 @@ def test_git_missing_exit_2(monkeypatch, capsys):
 
 
 def test_max_repo_mb_rejects_oversized_clone(monkeypatch, capsys):
-    def big_clone(url, dest):
+    def big_clone(url, dest, max_bytes=0):
         Path(dest).mkdir(parents=True)
         (Path(dest) / "big.bin").write_bytes(b"x" * (2 * 1024 * 1024))
+        return 0
 
     monkeypatch.setattr(cli, "_clone", big_clone)
     assert main(["scan", "https://github.com/someone/big-repo", "--max-repo-mb", "1"]) == 2
