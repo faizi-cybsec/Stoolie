@@ -1,4 +1,5 @@
 """Allow ``python -m stoolie``."""
+
 import sys
 
 from .cli import main
