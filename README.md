@@ -48,6 +48,9 @@ stoolie scan . --fail-on high                         # exit code 1 if anything 
 Exit codes: `0` ok, `1` `--fail-on` triggered, `2` usage or input error, or `--fail-on` used when no file
 was scanned. Scanning a GitHub URL needs `git` 2.26 or newer; cloning is the only network activity.
 
+Optional environment variables (Stoolie does not read `.env` files): `STOOLIE_MAX_REPO_MB` sets the
+default for `--max-repo-mb` (100; `0` disables the limit), and `NO_COLOR` turns off terminal colours.
+
 Files over 1 MB are not downloaded. `--max-repo-mb` limits the total size of the downloaded data and is
 checked before files are written to disk; it does not cap the download itself.
 
@@ -156,7 +159,7 @@ Stoolie/
 │   └── data/trackers.json
 ├── samples/leaky_app/ # the demo
 ├── tests/             # pytest, fully offline
-└── .github/workflows/ci.yml
+└── .github/           # workflows, templates and community files
 ```
 
 ## Testing
