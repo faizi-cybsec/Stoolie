@@ -174,3 +174,70 @@ def test_lowercase_compounds_are_flagged(tmp_path, name):
 def test_lowercase_lookalikes_are_not_flagged(tmp_path, name):
     (tmp_path / "a.js").write_text(f"console.log({name})\n")
     assert not scan(tmp_path).findings
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "4242 4242 4242 4242 123",
+        "4242424242424242 123",
+        "4242-4242-4242-4242-123",
+        "4242 4242 4242 4242 1234",
+        "123 4242 4242 4242 4242",
+        "4242.4242.4242.4242",
+        "4242.4242.4242.4242 123",
+        "3782 822463 10005 1234",
+        "4242 4242 4242 4242 5555 5555 5555 4444",
+    ],
+)
+def test_cards_next_to_other_digits_are_found_and_masked(tmp_path, number):
+    (tmp_path / "a.js").write_text(f'console.log(user, "{number}")\\n')
+    result = scan(tmp_path)
+    assert "PII-CARD" in rules(result)
+    for fmt in ("terminal", "json", "html"):
+        text = render(result, fmt)
+        assert number not in text
+        for part in ("4242 4242", "4242424242", "4242-4242", "4242.4242", "822463", "5555 5555"):
+            assert part not in text
+    snippet = result.findings[0].snippet
+    assert not snippet.endswith(('123")', '1234")'))
+
+
+@pytest.mark.parametrize("line", ["x = 0.4242424242424242", "v = 4242.4242.4242.4242.4242", "n = 1111 2222 3333"])
+def test_non_cards_are_not_reported(tmp_path, line):
+    (tmp_path / "a.py").write_text(line + "\\n")
+    assert "PII-CARD" not in rules(scan(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "name", ["pwd", "mobile", "apikey", "sessionid", "api_key", "apiKey", "session_id", "userpwd", "myapikey"]
+)
+def test_more_sensitive_log_names(tmp_path, name):
+    (tmp_path / "a.js").write_text(f"console.log({name})\\n")
+    assert "LOG-PII" in rules(scan(tmp_path))
+
+
+@pytest.mark.parametrize("name", ["isMobile", "mobile_count", "key", "session"])
+def test_more_log_lookalikes(tmp_path, name):
+    (tmp_path / "a.js").write_text(f"console.log({name})\\n")
+    assert not scan(tmp_path).findings
+
+
+@pytest.mark.parametrize(
+    "filename, source, hidden",
+    [
+        ("a.py", 'x = """\\n{card} # stoolie: ignore\\n"""\\n', False),
+        ("a.py", "x = '''\\n{card} # stoolie: ignore\\n'''\\n", False),
+        ("a.js", "x = `\\n{card} // stoolie: ignore\\n`\\n", False),
+        ("a.py", 'x = """\\ntext\\n"""\\nc = "{card}"  # stoolie: ignore\\n', True),
+        ("a.py", '# a """ in a comment\\nc = "{card}"  # stoolie: ignore\\n', True),
+        ("a.js", '// a ` in a comment\\nc = "{card}" // stoolie: ignore\\n', True),
+        ("a.js", '/* a ` here\\n*/\\nc = "{card}" // stoolie: ignore\\n', True),
+        ("a.js", 'c = "{card}" /* stoolie: ignore */\n', True),
+        ("a.py", 'u = "a`b"\\nc = "{card}"  # stoolie: ignore\\n', True),
+    ],
+)
+def test_markers_inside_multiline_strings_do_not_count(tmp_path, filename, source, hidden):
+    (tmp_path / filename).write_text(source.replace("{card}", CARD))
+    result = scan(tmp_path)
+    assert ("PII-CARD" not in rules(result)) is hidden
