@@ -87,9 +87,9 @@ def _by_rule(findings: list[Finding]) -> list[tuple[tuple[str, str], list[Findin
     return sorted(groups.items(), key=lambda kv: (order[kv[0][0]], -len(kv[1]), kv[0][1]))
 
 
-def _one_line(text: str, limit: int) -> str:
+def _one_line(text: str, limit: int, ell: str) -> str:
     text = " ".join(strip_control(text).split())
-    return text if len(text) <= limit else text[: max(limit - 1, 1)] + "…"
+    return text if len(text) <= limit else text[: max(limit - len(ell), 1)] + ell
 
 
 def render_terminal(
@@ -198,7 +198,7 @@ def render_terminal(
         for f in shown:
             loc = f"{strip_control(f.file)}:{f.line}"
             room = max(w - len(loc) - 8, 20)
-            out.append(f"    {loc}   {_one_line(f.snippet, room)}")
+            out.append(f"    {loc}   {_one_line(f.snippet, room, g['ell'])}")
         if len(items) > len(shown):
             truncated = True
             out.append(c(f"    {g['ell']}and {len(items) - len(shown)} more", "dim"))
