@@ -19,7 +19,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "ruff"]
 
 [project.scripts]
 stoolie = "stoolie.cli:main"
@@ -36,3 +36,11 @@ stoolie = ["data/*.json"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+src = ["stoolie", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
