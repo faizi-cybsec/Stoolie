@@ -1,4 +1,5 @@
 """Detector, inventory, scanner and sample-app tests. No network."""
+import os
 from pathlib import Path
 
 import pytest
@@ -215,6 +216,29 @@ def test_http_in_form_action_script_and_config():
     assert "FLOW-HTTP" in rules('API_BASE_URL = "http://api.shady.io/v1"', "config.py")
 
 
+def test_multiline_http_flow_preserves_url_line_number():
+    code = 'requests.post(\n    "http://api.thirdparty.io/users",\n    json=user_data,\n)\n'
+    found, records = run(code, "app.py")
+    flow = [f for f in found if f.rule_id == "FLOW-HTTP"]
+    assert len(flow) == 1
+    assert flow[0].line == 2
+    assert records[0]["domain"] == "api.thirdparty.io" and records[0]["line"] == 2
+
+
+def test_multiline_html_form_field():
+    code = '<input\n  type="email"\n  name="user_email"\n>'
+    found = [f for f in run(code, "form.html")[0] if f.rule_id == "COL-FORM-FIELD"]
+    assert found and found[0].line == 1 and "email" in found[0].title.lower()
+
+
+def test_tracker_explanation_is_non_absolute():
+    found, _ = run('<script src="https://www.googletagmanager.com/gtag/js?id=G-123"></script>', "a.html")
+    trk = [f for f in found if f.rule_id == "TRK-GOOGLE-ANALYTICS"][0]
+    assert "integration detected" in trk.explanation
+    assert "may collect" in trk.explanation
+    assert "This data is sent to" not in trk.explanation
+
+
 def test_plain_link_is_not_a_data_flow():
     assert run('<a href="http://news.example.org/story">read</a>', "p.html")[1] == []
 
@@ -393,6 +417,28 @@ def test_skip_rules(tmp_path):
     res = scan(tmp_path)
     assert res.files_scanned == 1
     assert {f.file for f in res.findings} == {"real.py"}
+    assert res.files_skipped == 2  # big.py (oversized) + image.png (binary)
+    assert res.skip_reasons == {"oversized": 1, "binary": 1}
+    assert res.scan_complete is False
+    assert any("exceed" in w for w in res.scan_warnings)
+
+
+def test_symlink_outside_root_is_skipped(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.py"
+    secret.write_text(CARD_LINE, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "ok.py").write_text("print('ok')\n", encoding="utf-8")
+    try:
+        os.symlink(secret, repo / "leak.py")
+    except OSError:
+        pytest.skip("symlinks not permitted in this environment")
+    res = scan(repo)
+    assert res.findings == []
+    assert res.skip_reasons.get("symlink_outside_root") == 1
+    assert res.scan_complete is False
 
 
 def test_scan_rejects_non_directory(tmp_path):

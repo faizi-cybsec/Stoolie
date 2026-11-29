@@ -20,19 +20,51 @@ def test_json_schema_keys(result):
     doc = json.loads(render_json(result))
     assert set(doc) == {"metadata", "score", "grade", "severity_counts", "inventory",
                         "third_parties", "findings"}
-    assert {"tool", "version", "target", "scanned_at", "files_scanned", "duration_seconds"} <= set(doc["metadata"])
+    assert {"tool", "version", "schema_version", "target", "scanned_at", "files_scanned",
+            "files_skipped", "skip_reasons", "scan_warnings", "scan_complete",
+            "duration_seconds"} <= set(doc["metadata"])
     assert doc["metadata"]["tool"] == "stoolie" and doc["metadata"]["target"] == "leaky_app"
     assert isinstance(doc["score"], int) and doc["grade"] in "ABCDF"
     assert set(doc["severity_counts"]) == {"critical", "high", "medium", "low"}
     assert len(doc["inventory"]) == 5
     assert {"domain", "service", "company", "count", "files", "insecure"} <= set(doc["third_parties"][0])
     assert {"rule_id", "title", "category", "severity", "confidence", "file", "line", "snippet",
-            "explanation", "recommendation"} <= set(doc["findings"][0])
+            "explanation", "recommendation", "fingerprint"} <= set(doc["findings"][0])
+    assert doc["findings"][0]["fingerprint"]
     assert len(doc["findings"]) == len(result.findings)
 
 
 def test_json_never_contains_full_card_number(result):
     assert "4242 4242 4242 4242" not in render_json(result)
+
+
+def test_pii_values_are_redacted_in_all_report_formats(tmp_path):
+    secrets = [
+        "faizan.secret@gmail.com",
+        "+92 300 1234567",
+        "8.8.4.4",
+        "31.4504",
+        "73.1350",
+        "4242 4242 4242 4242",
+        "35202-1234567-1",
+        "PK36SCBL0000001123456702",
+    ]
+    (tmp_path / "pii.py").write_text(
+        'email = "faizan.secret@gmail.com"\n'
+        'phone = "+92 300 1234567"\n'
+        'ip = "8.8.4.4"\n'
+        'gps = [31.4504, 73.1350]\n'
+        'card = "4242 4242 4242 4242"\n'
+        'cnic = "35202-1234567-1"\n'
+        'iban = "PK36SCBL0000001123456702"\n',
+        encoding="utf-8",
+    )
+    res = scan(tmp_path)
+    assert len(res.findings) == 7
+    outputs = [render_terminal(res), render_html(res), render_json(res)]
+    for out in outputs:
+        for val in secrets:
+            assert val not in out, f"{val} leaked in report"
 
 
 def test_terminal_report_sections(result):

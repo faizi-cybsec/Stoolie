@@ -31,6 +31,7 @@ class Finding:
     explanation: str
     recommendation: str
     data_category: str | None = None  # one of DATA_CATEGORIES, used by the inventory
+    fingerprint: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -64,3 +65,7 @@ class ScanResult:
     inventory: dict[str, int]
     score: int
     grade: str
+    files_skipped: int = 0
+    skip_reasons: dict[str, int] = field(default_factory=dict)
+    scan_warnings: list[str] = field(default_factory=list)
+    scan_complete: bool = True

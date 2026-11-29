@@ -95,15 +95,41 @@ def _walk(root: Path):
 
 def read_text_file(path: Path) -> str | None:
     """Return file text, or None for binary, oversized or unreadable files."""
+    text, _ = _read_text_with_reason(path)
+    return text
+
+
+def _read_text_with_reason(path: Path, root: Path | None = None) -> tuple[str | None, str | None]:
+    """Return ``(text, None)`` or ``(None, skip_reason)`` with symlink containment check."""
+    if root is not None:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return None, "unreadable"
+        if not resolved.is_relative_to(root):
+            return None, "symlink_outside_root"
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
-            return None
+            return None, "oversized"
         data = path.read_bytes()
     except OSError:
-        return None
+        return None, "unreadable"
     if b"\x00" in data[:8192]:
-        return None
-    return data.decode("utf-8", errors="replace")
+        return None, "binary"
+    return data.decode("utf-8", errors="replace"), None
+
+
+def _build_skip_warnings(skip_reasons: dict[str, int]) -> list[str]:
+    warnings: list[str] = []
+    if n := skip_reasons.get("oversized", 0):
+        warnings.append(f"{n} file(s) skipped because they exceed {MAX_FILE_BYTES // 1_000_000} MB.")
+    if n := skip_reasons.get("unreadable", 0):
+        warnings.append(f"{n} file(s) could not be read.")
+    if n := skip_reasons.get("symlink_outside_root", 0):
+        warnings.append(f"{n} symlink(s) skipped because targets resolve outside the scan root.")
+    if n := skip_reasons.get("binary", 0):
+        warnings.append(f"{n} binary file(s) skipped.")
+    return warnings
 
 
 # --------------------------------------------------------------------- scan
@@ -119,10 +145,15 @@ def scan(path: str | Path, name: str | None = None) -> ScanResult:
     findings: list[Finding] = []
     records: list[dict] = []
     files_scanned = 0
+    files_skipped = 0
+    skip_reasons: dict[str, int] = {}
 
     for rel, abs_path in iter_files(root, patterns):
-        text = read_text_file(abs_path)
+        text, reason = _read_text_with_reason(abs_path, root=root)
         if text is None:
+            files_skipped += 1
+            if reason:
+                skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
             continue
         files_scanned += 1
         file_findings, file_records = analyze_file(rel, text)
@@ -135,6 +166,9 @@ def scan(path: str | Path, name: str | None = None) -> ScanResult:
 
     findings.sort(key=lambda f: (-SEVERITY_RANK[f.severity], f.file, f.line, f.rule_id))
     score = compute_score(findings)
+    scan_complete = not any(
+        skip_reasons.get(k, 0) > 0 for k in ("oversized", "unreadable", "symlink_outside_root")
+    )
     return ScanResult(
         target=name or root.name,
         files_scanned=files_scanned,
@@ -145,4 +179,8 @@ def scan(path: str | Path, name: str | None = None) -> ScanResult:
         inventory=build_inventory(findings),
         score=score,
         grade=grade_for(score),
+        files_skipped=files_skipped,
+        skip_reasons=skip_reasons,
+        scan_warnings=_build_skip_warnings(skip_reasons),
+        scan_complete=scan_complete,
     )

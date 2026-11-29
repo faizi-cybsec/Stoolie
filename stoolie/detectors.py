@@ -5,6 +5,7 @@ Public entry point: :func:`analyze_file`.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -126,15 +127,36 @@ def _mask(value: str, keep: int = 4) -> str:
     return "".join("*" if i in hide else c for i, c in enumerate(value))
 
 
+def _mask_email(value: str) -> str:
+    """Redact the local part of an email address while preserving domain context."""
+    _, _, domain = value.rpartition("@")
+    return f"***@{domain}"
+
+
+def _mask_digits(value: str) -> str:
+    """Replace every digit in ``value`` with ``*``, preserving punctuation."""
+    return re.sub(r"\d", "*", value)
+
+
+def _apply_redactions(line: str, redactions: list[tuple[int, int, str]]) -> str:
+    out = line
+    for s, e, rep in sorted(redactions, key=lambda x: x[0], reverse=True):
+        out = out[:s] + rep + out[e:]
+    return out
+
+
 def _make(rule: str, file: str, line: int, text: str, *, severity: str, confidence: str,
           data_category: str | None = None, title: str | None = None, why: str | None = None,
           fix: str | None = None, start: int = 0, category: str | None = None) -> Finding:
     meta = CATALOG.get(rule, ("", category or "pii", "", ""))
+    snippet = _snip(text, start)
+    fp = hashlib.sha256(f"{rule}|{file}|{line}|{snippet}".encode("utf-8")).hexdigest()[:16]
     return Finding(
         rule_id=rule, title=title or meta[0], category=category or meta[1],
         severity=severity, confidence=confidence, file=file, line=line,
-        snippet=_snip(text, start), explanation=why or meta[2],
+        snippet=snippet, explanation=why or meta[2],
         recommendation=fix or meta[3], data_category=data_category,
+        fingerprint=fp,
     )
 
 
@@ -149,71 +171,102 @@ def detect_pii(rel: str, lines: list[str], ext: str = "") -> list[Finding]:
     for n, raw in enumerate(lines, 1):
         line = raw[:MAX_LINE]
         used: list[tuple[int, int]] = []
+        redactions: list[tuple[int, int, str]] = []
+        pending: list[tuple[str, int, dict]] = []
 
         for m in P.CARD_RE.finditer(line):
             brand = P.is_card_number(m.group())
             if brand:
-                shown = line[: m.start()] + _mask(m.group()) + line[m.end():]
-                out.append(_make("PII-CARD", rel, n, shown, severity="critical", confidence="high",
-                                 data_category="Financial data", start=m.start(),
-                                 title=f"{brand} card number (Luhn-valid)"))
+                redactions.append((m.start(), m.end(), _mask(m.group())))
+                pending.append(("PII-CARD", m.start(), {
+                    "severity": "critical", "confidence": "high",
+                    "data_category": "Financial data",
+                    "title": f"{brand} card number (Luhn-valid)",
+                }))
                 used.append(m.span())
         for m in P.CNIC_RE.finditer(line):
-            shown = line[: m.start()] + _mask(m.group(), 1) + line[m.end():]
-            out.append(_make("PII-CNIC", rel, n, shown, severity="high", confidence="high",
-                             data_category="Device & identifiers", start=m.start()))
+            redactions.append((m.start(), m.end(), _mask(m.group(), 1)))
+            pending.append(("PII-CNIC", m.start(), {
+                "severity": "high", "confidence": "high",
+                "data_category": "Device & identifiers",
+            }))
             used.append(m.span())
         for m in P.IBAN_RE.finditer(line):
             if P.iban_ok(m.group()) and not _overlaps(m.span(), used):
-                shown = line[: m.start()] + _mask(m.group()) + line[m.end():]
-                out.append(_make("PII-IBAN", rel, n, shown, severity="high", confidence="high",
-                                 data_category="Financial data", start=m.start()))
+                redactions.append((m.start(), m.end(), _mask(m.group())))
+                pending.append(("PII-IBAN", m.start(), {
+                    "severity": "high", "confidence": "high",
+                    "data_category": "Financial data",
+                }))
                 used.append(m.span())
-        if doc:
-            continue
-
-        for m in P.EMAIL_RE.finditer(line):
-            local, _, domain = m.group().rpartition("@")
-            d = domain.lower()
-            if (any(d == pd or d.endswith("." + pd) for pd in P.PLACEHOLDER_DOMAINS)
-                    or d.rsplit(".", 1)[-1] in P.FILE_EXT_TLDS
-                    or local.lower() in P.SKIP_EMAIL_LOCALS):
-                continue
-            personal = d in P.PERSONAL_EMAIL_DOMAINS
-            out.append(_make("PII-EMAIL", rel, n, line, severity="medium" if personal else "low",
-                             confidence="high" if personal else "medium",
-                             data_category="Contact data", start=m.start()))
-        for pat in P.PHONE_PATTERNS:
-            for m in pat.finditer(line):
+        if not doc:
+            for m in P.EMAIL_RE.finditer(line):
+                local, _, domain = m.group().rpartition("@")
+                d = domain.lower()
+                if (any(d == pd or d.endswith("." + pd) for pd in P.PLACEHOLDER_DOMAINS)
+                        or d.rsplit(".", 1)[-1] in P.FILE_EXT_TLDS
+                        or local.lower() in P.SKIP_EMAIL_LOCALS):
+                    continue
+                personal = d in P.PERSONAL_EMAIL_DOMAINS
+                redactions.append((m.start(), m.end(), _mask_email(m.group())))
+                pending.append(("PII-EMAIL", m.start(), {
+                    "severity": "medium" if personal else "low",
+                    "confidence": "high" if personal else "medium",
+                    "data_category": "Contact data",
+                }))
+            for pat in P.PHONE_PATTERNS:
+                for m in pat.finditer(line):
+                    if _overlaps(m.span(), used):
+                        continue
+                    used.append(m.span())
+                    redactions.append((m.start(), m.end(), _mask(m.group(), 2)))
+                    pending.append(("PII-PHONE", m.start(), {
+                        "severity": "medium", "confidence": "medium",
+                        "data_category": "Contact data",
+                    }))
+            for m in P.IP_RE.finditer(line):
                 if _overlaps(m.span(), used):
                     continue
-                used.append(m.span())
-                out.append(_make("PII-PHONE", rel, n, line, severity="medium", confidence="medium",
-                                 data_category="Contact data", start=m.start()))
-        for m in P.IP_RE.finditer(line):
-            if _overlaps(m.span(), used):
-                continue
-            kind = P.classify_ip(m.group(), line[max(0, m.start() - 24): m.start()])
-            if kind:
-                out.append(_make("PII-IP", rel, n, line, severity="medium" if kind == "public" else "low",
-                                 confidence="medium", data_category="Device & identifiers", start=m.start(),
-                                 title=f"Hardcoded {kind} IP address"))
-        gps_hit = False
-        for m in P.GPS_PAIR_RE.finditer(line):
-            lat, lon = m.group(1), m.group(2)
-            if P.gps_in_range(lat, lon) and not (lat.lstrip("+-").startswith("0.") and lon.lstrip("+-").startswith("0.")):
-                out.append(_make("PII-GPS", rel, n, line, severity="medium", confidence="medium",
-                                 data_category="Location", start=m.start()))
-                gps_hit = True
-        if not gps_hit:
-            m = P.GPS_KEYED_RE.search(line)
-            if m and P.gps_in_range(m.group(1), m.group(2)):
-                out.append(_make("PII-GPS", rel, n, line, severity="medium", confidence="medium",
-                                 data_category="Location", start=m.start()))
-        m = P.DOB_RE.search(line) or P.DOB_CALL_RE.search(line)
-        if m:
-            out.append(_make("PII-DOB", rel, n, line, severity="medium", confidence="medium",
-                             data_category="Contact data", start=m.start()))
+                kind = P.classify_ip(m.group(), line[max(0, m.start() - 24): m.start()])
+                if kind:
+                    used.append(m.span())
+                    redactions.append((m.start(), m.end(), _mask_digits(m.group())))
+                    pending.append(("PII-IP", m.start(), {
+                        "severity": "medium" if kind == "public" else "low",
+                        "confidence": "medium", "data_category": "Device & identifiers",
+                        "title": f"Hardcoded {kind} IP address",
+                    }))
+            gps_hit = False
+            for m in P.GPS_PAIR_RE.finditer(line):
+                lat, lon = m.group(1), m.group(2)
+                if P.gps_in_range(lat, lon) and not (lat.lstrip("+-").startswith("0.") and lon.lstrip("+-").startswith("0.")):
+                    redactions.append((m.start(1), m.end(1), _mask_digits(lat)))
+                    redactions.append((m.start(2), m.end(2), _mask_digits(lon)))
+                    pending.append(("PII-GPS", m.start(), {
+                        "severity": "medium", "confidence": "medium",
+                        "data_category": "Location",
+                    }))
+                    gps_hit = True
+            if not gps_hit:
+                m = P.GPS_KEYED_RE.search(line)
+                if m and P.gps_in_range(m.group(1), m.group(2)):
+                    redactions.append((m.start(1), m.end(1), _mask_digits(m.group(1))))
+                    redactions.append((m.start(2), m.end(2), _mask_digits(m.group(2))))
+                    pending.append(("PII-GPS", m.start(), {
+                        "severity": "medium", "confidence": "medium",
+                        "data_category": "Location",
+                    }))
+            m = P.DOB_RE.search(line) or P.DOB_CALL_RE.search(line)
+            if m:
+                pending.append(("PII-DOB", m.start(), {
+                    "severity": "medium", "confidence": "medium",
+                    "data_category": "Contact data",
+                }))
+
+        if pending:
+            shown = _apply_redactions(line, redactions)
+            for rule, start, kwargs in pending:
+                out.append(_make(rule, rel, n, shown, start=start, **kwargs))
     return out
 
 
@@ -273,7 +326,10 @@ def detect_trackers(rel: str, lines: list[str]) -> list[Finding]:
             _remember(found, t, n, line, m.start(), "medium")
     out = []
     for t, n, line, start, conf in found.values():
-        why = f"{t['name']} collects: {t['collects']}. This data is sent to {t['company']}."
+        why = (
+            f"{t['name']} integration detected ({t['company']}). "
+            f"Depending on implementation and configuration, it may collect: {t['collects']}."
+        )
         if t["replay"]:
             why += " Session-replay tools can record what users see and type, including sensitive form fields."
         out.append(_make(
@@ -305,39 +361,79 @@ LOCAL_HOST_RE = re.compile(
     re.I,
 )
 SKIP_FLOW_DOMAINS = ("example.com", "example.org", "example.net", "w3.org", "schema.org")
+FLOW_WINDOW = 5
+FLOW_OPEN_TAG_RE = re.compile(r"(?i)<(?:form|script|img|iframe)\b[^>]*$")
+
+
+def _extract_flow_urls(line: str) -> list[tuple[str, int]]:
+    urls = [(m.group().rstrip(".:"), m.start()) for m in URL_RE.finditer(line)]
+    urls += [("https:" + m.group(1), m.start(1)) for m in ATTR_URL_RE.finditer(line)]
+    return urls
 
 
 def detect_flows(rel: str, lines: list[str]) -> tuple[list[Finding], list[dict]]:
     findings: list[Finding] = []
     records: list[dict] = []
-    for n, raw in enumerate(lines, 1):
+    recorded: set[tuple[int, str]] = set()
+    total = len(lines)
+
+    for idx, raw in enumerate(lines):
+        n = idx + 1
         line = raw[:MAX_LINE]
-        if "//" not in line:
-            continue
         call = CALL_CTX_RE.search(line)
-        if not (call or CONFIG_CTX_RE.search(line)):
+        open_tag = FLOW_OPEN_TAG_RE.search(line) if not call else None
+        cfg = CONFIG_CTX_RE.search(line) if not (call or open_tag) else None
+        if not (call or open_tag or cfg):
             continue
-        urls = [(m.group().rstrip(".:"), m.start()) for m in URL_RE.finditer(line)]
-        urls += [("https:" + m.group(1), m.start(1)) for m in ATTR_URL_RE.finditer(line)]
-        seen: set[str] = set()
-        for url, start in urls:
-            if url in seen:
+
+        is_call_ctx = bool(call or open_tag)
+        # Collect URLs on the current line, and if the call/tag/assignment continues,
+        # scan a bounded window of subsequent lines while preserving original line numbers.
+        candidate_lines: list[tuple[int, str]] = [(n, line)]
+        paren_balance = line.count("(") - line.count(")")
+        stripped = line.rstrip()
+        continues = (
+            bool(open_tag)
+            or paren_balance > 0
+            or stripped.endswith(("=", ":", ",", "\\", "+"))
+        )
+        if continues:
+            for offset in range(1, FLOW_WINDOW + 1):
+                if idx + offset >= total:
+                    break
+                nxt = lines[idx + offset][:MAX_LINE]
+                if not nxt.strip():
+                    break
+                if CALL_CTX_RE.search(nxt) or CONFIG_CTX_RE.search(nxt):
+                    break
+                candidate_lines.append((n + offset, nxt))
+                paren_balance += nxt.count("(") - nxt.count(")")
+                if open_tag and ">" in nxt:
+                    break
+                if not open_tag and paren_balance <= 0 and not nxt.rstrip().endswith((",", "\\", "+")):
+                    break
+
+        for ln_num, ln_text in candidate_lines:
+            if "//" not in ln_text:
                 continue
-            seen.add(url)
-            try:
-                parts = urlsplit(url)
-            except ValueError:
-                continue
-            host = (parts.hostname or "").lower()
-            if (not host or "." not in host or "$" in host or "{" in host or LOCAL_HOST_RE.search(host)
-                    or any(host == d or host.endswith("." + d) for d in SKIP_FLOW_DOMAINS)):
-                continue
-            insecure = url.lower().startswith("http://")
-            records.append({"domain": host, "url": url, "file": rel, "line": n, "insecure": insecure})
-            if insecure:
-                findings.append(_make("FLOW-HTTP", rel, n, line, severity="high",
-                                      confidence="high" if call else "medium", start=start,
-                                      title=f"Data sent over unencrypted HTTP to {host}"))
+            for url, start in _extract_flow_urls(ln_text):
+                if (ln_num, url) in recorded:
+                    continue
+                recorded.add((ln_num, url))
+                try:
+                    parts = urlsplit(url)
+                except ValueError:
+                    continue
+                host = (parts.hostname or "").lower()
+                if (not host or "." not in host or "$" in host or "{" in host or LOCAL_HOST_RE.search(host)
+                        or any(host == d or host.endswith("." + d) for d in SKIP_FLOW_DOMAINS)):
+                    continue
+                insecure = url.lower().startswith("http://")
+                records.append({"domain": host, "url": url, "file": rel, "line": ln_num, "insecure": insecure})
+                if insecure:
+                    findings.append(_make("FLOW-HTTP", rel, ln_num, ln_text, severity="high",
+                                          confidence="high" if is_call_ctx else "medium", start=start,
+                                          title=f"Data sent over unencrypted HTTP to {host}"))
     return findings, records
 
 
@@ -416,16 +512,28 @@ def detect_collection(rel: str, lines: list[str], ext: str = "") -> list[Finding
     for n, raw in enumerate(lines, 1):
         line = raw[:MAX_LINE]
 
-        # -- form fields
-        if FIELD_TAG_RE.search(line):
+        # -- form fields (single-line or bounded multiline tag)
+        tag_m = FIELD_TAG_RE.search(line)
+        if tag_m:
+            tag_text = line
+            if ">" not in line[tag_m.start():]:
+                parts = [line]
+                for offset in range(1, 8):
+                    if (n - 1) + offset >= len(lines):
+                        break
+                    nxt = lines[(n - 1) + offset][:MAX_LINE]
+                    parts.append(nxt.strip())
+                    if ">" in nxt:
+                        break
+                tag_text = " ".join(parts)
             seen_kinds: set[str] = set()
-            values = [next(g for g in m.groups()[1:] if g is not None) for m in ATTR_RE.finditer(line)]
-            values += [m.group(1) for m in LABEL_TEXT_RE.finditer(line)]
+            values = [next(g for g in m.groups()[1:] if g is not None) for m in ATTR_RE.finditer(tag_text)]
+            values += [m.group(1) for m in LABEL_TEXT_RE.finditer(tag_text)]
             for kind, rx, sev, dcat, label in FIELD_KINDS:
                 if kind in seen_kinds or not any(rx.search(v.strip()) for v in values):
                     continue
                 seen_kinds.add(kind)
-                out.append(_make("COL-FORM-FIELD", rel, n, line, severity=sev, confidence="medium",
+                out.append(_make("COL-FORM-FIELD", rel, n, tag_text, severity=sev, confidence="medium",
                                  data_category=dcat, title=f"Form field collects {label}"))
 
         # -- browser / device APIs

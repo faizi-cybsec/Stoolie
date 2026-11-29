@@ -106,3 +106,14 @@ def test_git_missing_exit_2(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_clone", nogit)
     assert main(["scan", "https://github.com/someone/repo.git"]) == 2
     assert "git is not installed" in capsys.readouterr().err
+
+
+def test_max_repo_mb_rejects_oversized_clone(monkeypatch, capsys):
+    def big_clone(url, dest):
+        Path(dest).mkdir(parents=True)
+        (Path(dest) / "big.bin").write_bytes(b"x" * (2 * 1024 * 1024))
+
+    monkeypatch.setattr(cli, "_clone", big_clone)
+    assert main(["scan", "https://github.com/someone/big-repo", "--max-repo-mb", "1"]) == 2
+    assert "exceeds 1 MB limit" in capsys.readouterr().err
+    assert main(["scan", str(SAMPLE), "--max-repo-mb", "-1"]) == 2

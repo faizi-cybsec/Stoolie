@@ -17,6 +17,17 @@ from .report import TAGLINE, render
 from .scanner import scan
 
 GITHUB_RE = re.compile(r"^https://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+DEFAULT_MAX_REPO_MB = 100
+
+
+def _default_max_repo_mb() -> int:
+    raw = os.environ.get("STOOLIE_MAX_REPO_MB")
+    if raw is None:
+        return DEFAULT_MAX_REPO_MB
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_MAX_REPO_MB
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,6 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--fail-on", choices=SEVERITIES, metavar="SEVERITY",
                    help="exit with code 1 if any finding is at or above this severity (critical|high|medium|low)")
     s.add_argument("--no-color", action="store_true", help="disable ANSI colours in terminal output")
+    s.add_argument("--max-repo-mb", type=int, default=_default_max_repo_mb(),
+                   help="max cloned GitHub repository size in MB (0 to disable, default: 100)")
     return p
 
 
@@ -44,8 +57,21 @@ def _rmtree(path: str) -> None:
 
 
 def _clone(url: str, dest: str) -> None:
-    subprocess.run(["git", "clone", "--depth", "1", "--quiet", "--", url, dest],
-                   check=True, capture_output=True, timeout=300)
+    subprocess.run(
+        ["git", "clone", "--depth", "1", "--quiet", "--filter=blob:limit=1m", "--", url, dest],
+        check=True, capture_output=True, timeout=300,
+    )
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    for p in path.rglob("*"):
+        try:
+            if p.is_file() and not p.is_symlink():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return total
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,6 +80,9 @@ def main(argv: list[str] | None = None) -> int:
     except (AttributeError, ValueError):
         pass
     args = build_parser().parse_args(argv)
+    if args.max_repo_mb < 0:
+        print("stoolie: --max-repo-mb must be 0 or greater.", file=sys.stderr)
+        return 2
 
     tmp: str | None = None
     try:
@@ -68,6 +97,13 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 print(f"stoolie: could not clone {args.target} (is the repository public?)", file=sys.stderr)
+                return 2
+            if args.max_repo_mb > 0 and _dir_size_bytes(Path(dest)) > args.max_repo_mb * 1024 * 1024:
+                print(
+                    f"stoolie: cloned repository exceeds {args.max_repo_mb} MB limit "
+                    "(use --max-repo-mb to adjust).",
+                    file=sys.stderr,
+                )
                 return 2
             path, name = dest, f"{gh.group(1)}/{gh.group(2)}"
         else:
