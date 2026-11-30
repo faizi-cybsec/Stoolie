@@ -43,6 +43,7 @@ class Finding:
     recommendation: str
     data_category: str | None = None  # one of DATA_CATEGORIES, used by the inventory
     fingerprint: str = ""
+    is_new: bool = False  # True when a baseline is active and this finding is not in it
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -82,3 +83,7 @@ class ScanResult:
     scan_complete: bool = True
     files_ignored: int = 0  # files and folders excluded by .stoolieignore
     findings_suppressed: int = 0  # findings hidden by inline comments
+    baseline_active: bool = False  # findings were compared against a saved baseline
+    prev_score: int | None = None  # score of the previous scan of this target, if known
+    prev_grade: str | None = None
+    prev_when: str | None = None  # display date of the previous scan, e.g. "28 Nov 2026"
