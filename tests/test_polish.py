@@ -1,7 +1,7 @@
 import io
 import re
 
-from stoolie import cli
+from stoolie import __version__, cli
 from stoolie.models import ScanResult, ThirdParty
 from stoolie.progress import Progress
 from stoolie.report import render, render_html
@@ -27,18 +27,20 @@ def _site(tmp_path):
     return scan(tmp_path)
 
 
-def test_terminal_header_is_boxed_with_fixed_meta_lines(tmp_path):
+def test_terminal_header_uses_boot_style_rules(tmp_path):
     lines = render_terminal(_site(tmp_path), width=80).splitlines()
-    assert lines[0].startswith("╭") and lines[3].startswith("╰")
-    assert "STOOLIE" in lines[1] and "v1.0.0" in lines[1]
-    assert lines[4].strip().startswith("Target") and lines[5].strip().startswith("Scanned")
-    assert all(len(line) == 80 for line in lines[:4])
+    assert lines[0] == "=" * 80 and lines[2] == "=" * 80
+    assert "PRIVACY REPORT" in lines[1]
+    assert "Stoolie" in lines[4] and f"v{__version__}" in lines[4]
+    target_i = next(i for i, x in enumerate(lines) if x.strip().startswith("Target"))
+    assert lines[target_i + 2].strip().startswith("Scanned")
+    assert all(len(line) == 80 for line in lines[:3])
 
 
 def test_snippet_gutter_and_variant_titles(tmp_path):
     text = render_terminal(_site(tmp_path), width=80)
     assert re.search(r"a\.py:\d+\s+│ ", text)
-    assert "variants" in text  # the two different form-field titles are both named
+    # group headlines now name the titles directly when there are only a few
     assert "date of birth" in text.lower() and "email" in text.lower()
 
 
@@ -49,8 +51,9 @@ def test_masked_value_is_bold_when_colour_is_on(tmp_path):
 
 def test_footer_has_counts_exit_note_and_next_step(tmp_path):
     text = render_terminal(_site(tmp_path), exit_note="exit code 1: --fail-on high triggered")
-    footer = text.split("\n")[-6:]
-    assert any("files scanned" in x and "exit code 1" in x for x in footer)
+    footer = text.split("\n")[-16:]  # spaced layout: the footer block spans more lines
+    # the footer no longer repeats the header's file count/time; the exit note stays
+    assert any("exit code 1" in x for x in footer)
     assert any("--format html" in x for x in footer)
 
 
@@ -96,7 +99,8 @@ def test_html_has_ring_sticky_bar_groups_and_bars(tmp_path):
     assert "<svg" in page and "stroke-dasharray" in page and f"{res.score} / 100" in page
     assert page.count("<details") >= 3  # one collapsible group per rule
     assert 'class="stack"' in page and 'class="fill"' in page
-    assert "@media print" in page and "<script" not in page.replace("<script src", "")
+    # exactly one inline <script> (the finding filters); never an external one
+    assert "@media print" in page and page.count("<script") == 1 and "<script src" not in page
     assert "What it may receive" in page and "plain http" in page and "HIGH" in page
 
 
