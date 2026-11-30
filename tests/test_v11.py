@@ -119,6 +119,7 @@ def test_json_fingerprint_and_is_new_absent_without_baseline():
 # --------------------------------------------------------------------- baseline
 def test_baseline_flow(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     work = tmp_path / "work"
     work.mkdir()
     (work / "a.py").write_text(EMAIL)
@@ -257,6 +258,7 @@ def test_history_delta_and_no_history(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     work = tmp_path / "work"
     work.mkdir()
     (work / "a.py").write_text("print('hi')\n")
@@ -270,6 +272,7 @@ def test_history_delta_and_no_history(tmp_path, monkeypatch, capsys):
     home2 = tmp_path / "home2"
     home2.mkdir()
     monkeypatch.setenv("HOME", str(home2))
+    monkeypatch.setenv("USERPROFILE", str(home2))
     assert main(["scan", str(work), "--no-color", "--no-history"]) == 0
     assert not (home2 / ".stoolie" / "history.json").exists()
 
