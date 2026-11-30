@@ -1,0 +1,8 @@
+- id: stoolie
+  name: Stoolie privacy scan
+  description: Scan the repository for privacy issues and fail on high-severity findings or worse.
+  entry: stoolie scan .
+  language: python
+  pass_filenames: false
+  args: [--fail-on, high]
+  require_serial: true
