@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from stoolie import cli
+from stoolie import __version__, cli
 from stoolie.cli import main
 
 SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "leaky_app"
@@ -71,7 +71,7 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as e:
         main(["--version"])
     assert e.value.code == 0
-    assert "1.0.0" in capsys.readouterr().out
+    assert __version__ in capsys.readouterr().out
 
 
 def test_github_url_clone_scan_and_cleanup(monkeypatch, capsys):
@@ -118,3 +118,61 @@ def test_max_repo_mb_rejects_oversized_clone(monkeypatch, capsys):
     assert main(["scan", "https://github.com/someone/big-repo", "--max-repo-mb", "1"]) == 2
     assert "exceeds 1 MB limit" in capsys.readouterr().err
     assert main(["scan", str(SAMPLE), "--max-repo-mb", "-1"]) == 2
+
+
+def test_report_flag_writes_html(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.py").write_text("print('hi')\n")
+    assert main(["scan", str(tmp_path), "--report"]) == 0
+    page = (tmp_path / "stoolie-report.html").read_text(encoding="utf-8")
+    assert "<html" in page.lower() and "stoolie" in page.lower()
+
+
+def test_report_flag_custom_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.py").write_text("print('hi')\n")
+    assert main(["scan", str(tmp_path), "--report", "custom.html"]) == 0
+    assert (tmp_path / "custom.html").exists()
+
+
+def test_footer_hint_has_full_command(tmp_path, capsys):
+    (tmp_path / "a.py").write_text("print('hi')\n")
+    assert main(["scan", str(tmp_path)]) == 0
+    out = " ".join(capsys.readouterr().out.split())  # the hint may wrap across lines
+    assert f"stoolie scan {tmp_path} --format html -o report.html" in out
+
+
+def test_github_scan_closes_progress_before_boot(tmp_path, monkeypatch):
+    import io
+    import sys
+    from pathlib import Path
+
+    from stoolie import cli
+
+    order = []
+    real_close = cli.Progress.close
+
+    def close_spy(self):
+        order.append("close")
+        return real_close(self)
+
+    monkeypatch.setattr(cli.Progress, "close", close_spy)
+
+    import stoolie.terminal as term
+
+    monkeypatch.setattr(term, "play_boot", lambda *a, **k: order.append("boot"))
+
+    def fake_clone(url, dest, limit):
+        Path(dest).mkdir(parents=True, exist_ok=True)
+        (Path(dest) / "a.py").write_text("print('hi')\n")
+        return False
+
+    monkeypatch.setattr(cli, "_clone", fake_clone)
+
+    class FakeOut(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(sys, "stdout", FakeOut())
+    assert cli.main(["scan", "https://github.com/u/r", "--no-color", "--no-history"]) == 0
+    assert "boot" in order and order.index("close") < order.index("boot")
