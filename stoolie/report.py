@@ -356,14 +356,14 @@ def render_html(r: ScanResult) -> str:
         )
     actions = top_actions(r.findings, r.score)
     if actions:
-        items = "".join(
+        action_items = "".join(
             f'<li><span class="rule">[{e(a["rule_id"])}]</span> {e(a["title"])}'
-            f' — <b>recover +{a["recovered"]} points</b></li>'
+            f" — <b>recover +{a['recovered']} points</b></li>"
             for a in actions
         )
         path_line = path_to_next_grade(r.findings, r.score)
         path_html = f'<p class="path">{e(path_line)}</p>' if path_line else ""
-        actions_html = f'<div class="actions"><h3>Fix these first</h3><ol>{items}</ol>{path_html}</div>'
+        actions_html = f'<div class="actions"><h3>Fix these first</h3><ol>{action_items}</ol>{path_html}</div>'
     else:
         actions_html = ""
     score_html = "Not scored" if r.score is None else f"{r.score} / 100"
