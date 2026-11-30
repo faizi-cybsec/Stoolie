@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import __version__
 from .models import SEVERITIES, SEVERITY_RANK
+from .progress import Progress
 from .report import TAGLINE, render
 from .scanner import MAX_FILE_BYTES, scan
 from .theme import resolve_color
@@ -178,12 +179,14 @@ def main(argv: list[str] | None = None) -> int:
 
     tmp: str | None = None
     oversized = 0
+    progress = Progress()
     try:
         gh = GITHUB_RE.match(args.target)
         if gh:
             tmp = tempfile.mkdtemp(prefix="stoolie-")
             dest = os.path.join(tmp, "repo")
             too_large = f"stoolie: cloned repository exceeds {args.max_repo_mb} MB limit (use --max-repo-mb to adjust)."
+            progress.message("Cloning repository...")
             try:
                 oversized = _clone(args.target, dest, args.max_repo_mb * 1024 * 1024)
             except RepoTooLarge:
@@ -209,14 +212,26 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
 
         use_ignores = not gh if args.use_ignores is None else args.use_ignores
-        result = scan(path, name=name, use_ignores=use_ignores, oversized=oversized)
+        result = scan(path, name=name, use_ignores=use_ignores, oversized=oversized, progress=progress.files)
     finally:
+        progress.close()
         if tmp:
             _rmtree(tmp)
 
+    code, exit_note = 0, None
+    if args.fail_on:
+        if not result.files_scanned:
+            code, exit_note = 2, "exit code 2: no files scanned"
+        elif any(SEVERITY_RANK[f.severity] >= SEVERITY_RANK[args.fail_on] for f in result.findings):
+            code, exit_note = 1, f"exit code 1: --fail-on {args.fail_on} triggered"
+        else:
+            exit_note = f"exit code 0: nothing at or above {args.fail_on}"
+
     to_file = bool(args.output)
     use_color = not to_file and resolve_color(sys.stdout, no_color_flag=args.no_color)
-    text = render(result, args.format, color=use_color, verbose=args.verbose, ascii_only=args.ascii)
+    text = render(
+        result, args.format, color=use_color, verbose=args.verbose, ascii_only=args.ascii, exit_note=exit_note
+    )
     if to_file:
         try:
             Path(args.output).write_text(text, encoding="utf-8")
@@ -228,14 +243,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         sys.stdout.write(text)
 
-    if args.fail_on:
-        if not result.files_scanned:
-            print("stoolie: no files were scanned, so --fail-on cannot pass.", file=sys.stderr)
-            return 2
-        threshold = SEVERITY_RANK[args.fail_on]
-        if any(SEVERITY_RANK[f.severity] >= threshold for f in result.findings):
-            return 1
-    return 0
+    if code == 2:
+        print("stoolie: no files were scanned, so --fail-on cannot pass.", file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":
