@@ -254,12 +254,15 @@ def scan(
     use_ignores: bool = True,
     oversized: int = 0,
     progress: Callable[[int], None] | None = None,
+    progress_detail: Callable[[int, int, str, int], None] | None = None,
 ) -> ScanResult:
     """Scan a folder and return a :class:`ScanResult`. Never executes scanned code.
 
     ``use_ignores=False`` disregards ``.stoolieignore`` and inline suppression comments.
     ``oversized`` counts large files the caller already left out (e.g. not downloaded).
     ``progress`` is called with the running count of files scanned.
+    ``progress_detail`` is called with (files done, files total, current file,
+    findings so far) for richer progress displays.
     """
     started = time.perf_counter()
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -278,7 +281,8 @@ def scan(
     stats: dict[str, int] = {}
     suppressed_count = 0
 
-    for rel, abs_path in iter_files(root, patterns, stats):
+    todo = list(iter_files(root, patterns, stats))
+    for rel, abs_path in todo:
         text, reason = _read_text_with_reason(abs_path, root=root)
         if text is None:
             files_skipped += 1
@@ -288,6 +292,8 @@ def scan(
         files_scanned += 1
         if progress:
             progress(files_scanned)
+        if progress_detail:
+            progress_detail(files_scanned, len(todo), rel, len(findings))
         file_findings, file_records = analyze_file(rel, text)
         if long := sum(1 for ln in text.splitlines() if len(ln) > MAX_LINE):
             skip_reasons["long_lines"] = skip_reasons.get("long_lines", 0) + long
