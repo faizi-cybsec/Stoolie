@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,11 +8,11 @@ version = "1.0.0"
 description = "Privacy scanner for code repositories: what personal data does your code touch, collect, store, log and send to third parties?"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Faizan Ahmed" }]
 keywords = ["privacy", "gdpr", "static-analysis", "security", "pii"]
 classifiers = [
-  "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
   "Topic :: Security",
 ]
@@ -28,7 +28,7 @@ stoolie = "stoolie.cli:main"
 Homepage = "https://github.com/faizi-cybsec/Stoolie"
 
 [tool.setuptools]
-packages = ["stoolie"]
+packages = ["stoolie", "stoolie.data"]
 
 [tool.setuptools.package-data]
 stoolie = ["data/*.json"]
