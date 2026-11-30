@@ -156,7 +156,6 @@ Stoolie/
 │   ├── detectors.py   # the five detector groups
 │   ├── patterns.py    # regexes, Luhn, IBAN and IP checks
 │   ├── inventory.py   # data categories, third-party extraction
-|   ├── terminal.py   
 │   ├── scoring.py     # score and grade
 │   ├── report.py      # terminal / HTML / JSON
 │   └── data/trackers.json
