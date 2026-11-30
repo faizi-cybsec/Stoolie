@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write  # for the optional summary comment step below
 
 jobs:
   privacy-scan:
@@ -39,3 +40,13 @@ jobs:
           name: stoolie-privacy-report
           path: ${{ runner.temp }}/stoolie-report.html
           retention-days: 14
+
+      # Optional: post the one-screen summary as a pull request comment.
+      # Remove this step if you do not want comments on PRs.
+      - name: Comment summary on the pull request
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stoolie scan . --summary --format markdown --no-history --output "$RUNNER_TEMP/stoolie-summary.md" || true
+          gh pr comment ${{ github.event.pull_request.number }} --body-file "$RUNNER_TEMP/stoolie-summary.md"
