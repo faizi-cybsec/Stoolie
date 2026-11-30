@@ -49,8 +49,9 @@ def test_findings_are_grouped_by_rule_with_examples_and_overflow(tmp_path):
     res = _many(tmp_path)
     text = render_terminal(res, width=80)
     assert "×40" in text and "and 37 more" in text
-    assert text.count("a.py:") == 3  # three examples only
-    assert text.count("Why:") == 1  # explanation printed once per rule
+    assert text.count("a.py:") == 4  # three examples, plus the summary table's first-seen entry
+    assert text.count("Why:") == 0  # compact default: Why/Fix only for critical/high groups
+    assert render_terminal(res, verbose=True, width=80).count("Why:") == 1  # verbose shows it, once per rule
     assert text.count("a.py:") < render_terminal(res, verbose=True, width=80).count("a.py:")
     assert max(len(line) for line in text.splitlines()) <= 100
 
@@ -69,7 +70,7 @@ def test_no_color_output_still_labels_severity_with_glyphs(tmp_path):
 def test_clean_scan_panel(tmp_path):
     (tmp_path / "ok.py").write_text("print('hi')\n")
     text = render_terminal(scan(tmp_path))
-    assert "✓ No privacy findings" in text
+    assert "[OK]  No privacy findings" in text
     assert "No privacy findings" in render_terminal(scan(tmp_path), ascii_only=True)
 
 
