@@ -36,6 +36,9 @@ cd Stoolie
 pip install -e .
 ```
 
+On Windows, `install.bat` in the repo root does the same install in one step — it uses the
+Python launcher (`py`) and keeps the output to a single OK/FAILED line.
+
 ## Quick start
 
 ```bash
@@ -106,9 +109,13 @@ Expect a low grade, all 5 inventory categories filled, and `collect.shadyads.io`
 
 ## Reports
 
-- **Terminal** (default): header, Privacy Grade, Data Inventory (Contact data, Financial data, Location,
-  Device & identifiers, Behavioural/analytics), Third-Party Sharing, then findings grouped by severity.
+- **Terminal** (default): boxed header, Privacy Grade panel with a severity bar, Data Inventory (Contact data, Financial data, Location,
+  Device & identifiers, Behavioural/analytics), Third-Party Sharing, then findings grouped by rule within each
+  severity — repeats collapse to a count with examples, and `--verbose` lists every finding. A clean scan gets
+  its own ✓ panel instead of empty sections. Colours switch off automatically when output is piped to a file.
 - **HTML**: one self-contained dark-theme file with collapsible severity groups. No external assets.
+  A clean scan shows a ✓ "No privacy findings" card, and scan notes are styled as warnings only when the
+  scan itself was incomplete.
 - **JSON**: top-level keys `metadata` (tool, version, target, scanned_at, files_scanned, files_ignored, findings_suppressed, duration_seconds),
   `score`, `grade`, `severity_counts`, `inventory`, `third_parties` (domain, service, company, count, files,
   insecure) and `findings` (rule_id, title, category, severity, confidence, file, line, snippet,
@@ -155,12 +162,18 @@ Stoolie/
 │   ├── scanner.py     # file walking, skip rules, ignores
 │   ├── detectors.py   # the five detector groups
 │   ├── patterns.py    # regexes, Luhn, IBAN and IP checks
+│   ├── models.py      # shared data containers
 │   ├── inventory.py   # data categories, third-party extraction
 │   ├── scoring.py     # score and grade
-│   ├── report.py      # terminal / HTML / JSON
+│   ├── report.py      # terminal / HTML / JSON reports
+│   ├── terminal.py    # terminal layout: header, grade panel, grouped findings
+│   ├── summary.py     # presentation helpers shared by the reports
+│   ├── theme.py       # colours and symbols, one source for terminal and HTML
+│   ├── progress.py    # self-erasing progress line (stderr only, pipes stay clean)
 │   └── data/trackers.json
 ├── samples/leaky_app/ # the demo
 ├── tests/             # pytest, fully offline
+├── install.bat        # one-step Windows install
 └── .github/           # workflows, templates and community files
 ```
 
