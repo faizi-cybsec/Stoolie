@@ -462,7 +462,7 @@ def render_terminal(
     if truncated:
         hints.append("--verbose lists every finding")
     raw_target = target_arg if target_arg is not None else r.target
-    shown_target = f'"{raw_target}"' if any(ch in raw_target for ch in ' \\"') else raw_target
+    shown_target = f'"{raw_target}"' if any(ch in raw_target for ch in ' \t"') else raw_target
     hints.append(f"stoolie scan {shown_target} --format html -o report.html for a shareable report")
     hints.append("--fail-on <severity> for CI")
     out.append(rule)
