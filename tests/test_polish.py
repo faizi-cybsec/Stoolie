@@ -117,3 +117,21 @@ def test_html_clean_scan_and_unscored(tmp_path):
     empty = ScanResult(**{**scan(tmp_path).__dict__, "score": None, "grade": "N/A", "files_scanned": 0})
     unscored = render(empty, "html")
     assert "not scored" in unscored and 'class="arc"' not in unscored
+
+
+def test_clean_html_has_card_neutral_notes_and_one_line_inventory(tmp_path):
+    (tmp_path / "ok.py").write_text("print(1)\n")
+    (tmp_path / "blob.bin").write_bytes(b"\x00\x01\x02")
+    res = scan(tmp_path)
+    assert res.scan_complete and res.scan_warnings
+    page = render_html(res)
+    assert 'class="clean"' in page and "No privacy findings" in page
+    assert '<ul class="note">' in page and '<ul class="warn">' not in page
+    assert "No personal data detected." in page and 'class="bars"' not in page
+
+
+def test_incomplete_scan_notes_stay_amber(tmp_path):
+    (tmp_path / "ok.py").write_text("print(1)\n")
+    res = scan(tmp_path)
+    res.scan_complete, res.scan_warnings = False, ["1 file unreadable."]
+    assert '<ul class="warn">' in render_html(res)
