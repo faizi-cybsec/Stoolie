@@ -138,7 +138,7 @@ def test_report_flag_custom_name(tmp_path, monkeypatch):
 def test_footer_hint_has_full_command(tmp_path, capsys):
     (tmp_path / "a.py").write_text("print('hi')\n")
     assert main(["scan", str(tmp_path)]) == 0
-    out = " ".join(capsys.readouterr().out.split())  # the hint may wrap across lines
+    out = " ".join(capsys.readouterr().out.split()).replace('"', "")  # hint may wrap / quote the path
     assert f"stoolie scan {tmp_path} --format html -o report.html" in out
 
 
