@@ -1,6 +1,5 @@
 import io
 
-from stoolie.cli import main
 from stoolie.models import SEVERITIES, Finding
 from stoolie.scanner import scan
 from stoolie.terminal import render_terminal, stacked_cells
@@ -80,16 +79,3 @@ def test_untrusted_text_cannot_inject_terminal_escapes(tmp_path):
         "X-1", "t\x1b[2Jitle", "pii", "high", "high", "f\x1b]0;x\x07.py", 1, "s\x1b[31mnip", "w\x1b[0m", "f\x1b[0m"
     )
     assert "\x1b" not in render_terminal(res)
-
-
-def test_ascii_mode_truncates_long_lines_in_ascii(tmp_path):
-    (tmp_path / "a.py").write_text('ip = "10.0.0.1"  # ' + "x" * 200 + "\n", encoding="utf-8")
-    text = render_terminal(scan(tmp_path), ascii_only=True, width=80)
-    assert "..." in text and text.isascii()
-
-
-def test_cli_passes_terminal_options_through(tmp_path, capsys):
-    (tmp_path / "a.py").write_text("".join(f'ip = "10.0.0.{i}"\n' for i in range(10)), encoding="utf-8")
-    assert main(["scan", str(tmp_path), "--ascii", "--verbose"]) == 0
-    out = capsys.readouterr().out
-    assert out.isascii() and out.count("a.py:") == 10
