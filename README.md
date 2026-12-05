@@ -8,6 +8,8 @@
 
 > **Your code is informing on your users. Read its statement first.**
 
+ ![Stoolie scanning a leaky app](docs/demo.gif)
+
 Stoolie is a **privacy scanner for code repositories**. Security scanners such as Semgrep and Gitleaks
 look for vulnerabilities and leaked secrets. Stoolie asks a different question: *what personal data does
 this code touch, collect, store, log, and send to third parties?* Point it at a folder or a GitHub repo
